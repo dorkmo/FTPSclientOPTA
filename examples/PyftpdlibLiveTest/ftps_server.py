@@ -72,11 +72,9 @@ def main():
     handler.tls_control_required = True
     handler.tls_data_required = True
 
-    # Passive mode port range
-    # Mbed TLS clients don't perform TLS session resumption (RFC 5077 tickets),
-    # so disable the session-reuse requirement to avoid 425 rejections.
-    handler.require_ssl_reuse = False
-
+    # Passive mode port range. (pyftpdlib does not ask for the data connection
+    # to reuse the control connection's TLS session, which this library does
+    # not do, so there is nothing to switch off for that.)
     handler.passive_ports = range(pasv_low, pasv_high + 1)
 
     # Banner
