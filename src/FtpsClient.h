@@ -13,9 +13,18 @@
 #include <stddef.h>
 
 class NetworkInterface;
+struct FtpsReplyReader;
 
 // Optional hook invoked during internal FTPS I/O wait loops.
 // Sketches can set this to service watchdogs while transfers are active.
+//
+// Every wait inside the library has a time limit and calls the hook at
+// least every few milliseconds while it waits, so a call cannot stay silent
+// for long and cannot wait for ever. The one exception is the TCP connect of
+// the control connection and of each data connection: Mbed's connect() blocks
+// until the network stack gives up (about 18 s for a host that does not
+// answer, about 31 s when not even ARP is answered) and nothing runs in the
+// meantime, the hook included.
 typedef void (*FtpsProgressCallback)();
 void setFtpsClientProgressHook(FtpsProgressCallback hook);
 
@@ -108,7 +117,7 @@ public:
   /// flow using the cached configuration. Use this between large transfers
   /// to work around Mbed-OS socket teardown issues that can leave the control
   /// channel in a zombie state. Returns false if reconnect fails.
-  /// Currently supports Fingerprint trust mode only.
+  /// Works in both trust modes.
   bool reconnect(char *error, size_t errorSize);
 
   /// Opt-in: when set true, store() will automatically call reconnect()
@@ -155,6 +164,19 @@ private:
                          char *error,
                          size_t errorSize,
                          const char *message);
+  bool failLostControl(int replyResult,
+                       const char *reply,
+                       const char *during,
+                       char *error,
+                       size_t errorSize);
+  bool failTransfer(FtpsError code,
+                    const char *message,
+                    FtpsReplyReader &reader,
+                    int knownReply,
+                    char *error,
+                    size_t errorSize);
+  bool failDataTls(FtpsReplyReader &reader, char *error, size_t errorSize);
+  int probeDirectory(const char *remoteDir, char *error, size_t errorSize);
 };
 
 #endif // FTPS_CLIENT_H
