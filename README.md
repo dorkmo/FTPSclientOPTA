@@ -2,6 +2,7 @@
 
 [![Check Arduino](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/check-arduino.yml/badge.svg)](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/check-arduino.yml)
 [![Compile Examples](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/compile-examples.yml/badge.svg)](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/compile-examples.yml)
+[![PC Tests](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/pc-tests.yml/badge.svg)](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/pc-tests.yml)
 
 FTPSclientOPTA is a general-purpose FTPS client library for Arduino Opta devices.
 
@@ -141,7 +142,7 @@ if (client.connect(config, error, sizeof(error))) {
 }
 ```
 
-The public API surface is `begin()`, `connect()`, `setTraceCallback()`, `lastPhase()`, `mkd()`, `size()`, `list()`, `dele()`, `rmd()`, `rename()`, `store()`, `retrieve()`, `quit()`, `lastError()`, and `lastNsapiError()`. `begin()` initializes the transport layer with the Mbed `NetworkInterface` and must be called once before `connect()`. `lastError()` returns an `FtpsError` enum for programmatic error handling alongside the human-readable `char*` error buffer. `lastNsapiError()` exposes the most recent socket-layer code (for example `-3005` when LWIP socket-pool pressure causes a transient data-channel open failure). `setTraceCallback()` registers an optional callback invoked at each protocol phase for diagnostics or watchdog integration.
+The public API surface is `begin()`, `connect()`, `discoverFingerprint()`, `reconnect()`, `setReconnectBetweenStores()`, `isControlAlive()`, `setTraceCallback()`, `lastPhase()`, `mkd()`, `size()`, `list()`, `dele()`, `rmd()`, `rename()`, `store()`, `retrieve()`, `quit()`, `lastError()`, and `lastNsapiError()`, plus the free function `setFtpsClientProgressHook()`. `begin()` initializes the transport layer with the Mbed `NetworkInterface` and must be called once before `connect()`. `lastError()` returns an `FtpsError` enum for programmatic error handling alongside the human-readable `char*` error buffer. `lastNsapiError()` exposes the most recent socket-layer code (for example `-3005` when LWIP socket-pool pressure causes a transient data-channel open failure). `setTraceCallback()` registers an optional callback invoked at each protocol phase for diagnostics or watchdog integration.
 
 `FtpsErrors.h` also provides two sketch-level classifier helpers used by multi-file retry loops:
 
@@ -149,6 +150,19 @@ The public API surface is `begin()`, `connect()`, `setTraceCallback()`, `lastPha
 - `ftpsIsTransferRetriable(err, nsapiCode)`
 
 These helpers standardize error classification across projects while keeping retry/backoff policy in the application layer.
+
+### What a failed call leaves behind
+
+A call that returns `false` leaves the session in one of two states, and `lastError()` says which:
+
+- **The session is closed.** The control connection was lost, the server said `421`, a reply did not come in time, or a data connection showed a certificate that is not trusted. `lastError()` is then one of the codes for which `ftpsIsSessionDead()` answers true (most often `ConnectionFailed`). Call `connect()` or `reconnect()` before the next command.
+- **The session is open and in step.** Every other code: the server refused a command, a transfer failed and the server said so, an argument was not accepted. The next command gets its own reply.
+
+A transfer that fails after the server accepted `STOR`, `RETR`, `LIST` or `MLSD` is still owed a reply by the server. The library waits up to 5 seconds for it and puts it into the error text (`... Server reply: 425 ...`). If it does not come, the session is closed, because a reply that arrived later would be taken for the answer to the next command.
+
+Arguments are checked before anything is sent. A path with a line break or another control character, or one too long for a command line (more than 186 characters), fails the call and leaves the session as it is. A `connect()` that is refused for its configuration leaves an open session and the stored configuration untouched.
+
+A failed `retrieve()` or `list()` always reports `bytesRead` as 0. A download that fills the buffer exactly succeeds; one that is larger fails.
 
 The v1 public config intentionally does not expose `securityMode` or `passiveMode` toggles. Until additional modes are implemented, the library surface is fixed to Explicit FTPS plus protected passive transfers so sketches cannot accidentally rely on unsupported options.
 
@@ -164,19 +178,32 @@ IPAddress subnet(255, 255, 255, 0);
 Ethernet.begin(mac, ip, dns, gateway, subnet);
 ```
 
-**Watchdog and long operations:** TLS handshakes on the Opta can take several seconds each. If your application uses a hardware watchdog, kick it from the trace callback to prevent resets during connect/transfer:
+**Watchdog and long operations:** Every wait inside the library has one time limit, and while the library waits it calls a progress hook every few milliseconds. A sketch with a hardware watchdog services it there:
 
 ```cpp
 #include <mbed.h>
 
-static void ftpsTraceCallback(const char *phase) {
-  Watchdog::get_instance().kick();
-  Serial.print("[FTPS] ");
-  Serial.println(phase);
+static void ftpsProgress() {
+  mbed::Watchdog::get_instance().kick();
 }
 
-ftps.setTraceCallback(ftpsTraceCallback);
+setFtpsClientProgressHook(ftpsProgress);
 ```
+
+| Wait | Limit |
+|---|---|
+| A reply to a command, the banner, the reply that ends a transfer | 15 s |
+| A TLS handshake (control or data connection) | 15 s |
+| A transfer that stands still (no byte written or read) | 15 s |
+| The reply that ends a transfer the library has given up | 5 s, then the session is closed |
+| Room in the send buffer for the TLS closing message after an upload | 3 s |
+
+Two stretches are outside the library's reach:
+
+- **The TCP connect** of the control connection and of each data connection. Mbed's `connect()` blocks until the network stack itself gives up, and nothing of the sketch runs meanwhile, the hook included. Running the Opta's LWIP code on a PC gave about 18 s for a host that does not answer and about 31 s for a host on the same network that is switched off (no ARP answer). With a 30 s watchdog a server that is off can therefore reset the board, unless the sketch covers these calls in another way, for example a ticker that services the watchdog a bounded number of times while a library call is in progress.
+- **Closing a connection whose peer has gone silent** takes up to one second inside the stack.
+
+The trace callback (`setTraceCallback()`) reports each protocol phase and is meant for diagnostics. It is called from the calling thread, so what it does adds to the time of the call.
 
 ## Near-Term Integration Requirements
 
@@ -225,7 +252,8 @@ The library has been validated on real Arduino Opta hardware:
 
 - All core operations pass: connect, mkd, store, size, retrieve, quit
 - SHA-256 fingerprint pinning verified on-device
-- TLS session reuse hinting implemented for data-channel handshakes
+- Data connections do not reuse the control connection's TLS session (see
+  Limitations)
 - Socket lifecycle hardened: ordered tear-down (TCP close → TLS delete
   → TCP delete) prevents Mbed OS hard faults and the historical
   `delete tls` hang
@@ -255,7 +283,22 @@ Remaining work:
 - Passive mode only
 - Buffer-based transfers only (no streaming API yet)
 - Compatibility beyond pyftpdlib is not yet validated on hardware
-- Servers that enforce strict TLS session reuse may require additional transport work
+- No TLS session reuse on data connections. A server that requires it refuses
+  every transfer. vsftpd with `require_ssl_reuse=YES` (its default) answers
+  `522`, and FileZilla Server is reported to answer `425 Unable to build data
+  connection: TLS session of data connection not resumed`; the library
+  reports both as `SessionReuseRequired`. ProFTPD without
+  `TLSOptions NoSessionReuseRequired` answers `425 Unable to build data
+  connection: Operation not permitted`, which does not name the cause and is
+  reported as `FinalReplyFailed`. Where the server has a setting for the
+  requirement, turn it off. pyftpdlib and Pure-FTPd (the base of the WD My
+  Cloud's FTP service) do not ask for reuse.
+- Certificate dates are not checked. Mbed OS builds Mbed TLS without
+  `MBEDTLS_HAVE_TIME_DATE`, so an expired certificate passes both trust modes.
+- `mkd()` creates one level. For `a/b/c` call it for `a`, `a/b` and `a/b/c`.
+  A folder that is there already counts as success.
+- A whole file is held in RAM for an upload or a download, and a download
+  must fit the caller's buffer.
 - DHCP may hang on some Opta/network configurations; static IP is recommended
 - `examples/WebFileManagerLiveTest` uses safer placeholder defaults and
   requires explicit runtime configuration for host credentials and
@@ -297,6 +340,18 @@ hosts a web UI is documented in the integrating External App Server
 project (see FTPS repository docs:
 `CODE REVIEW/FTPS_RETRY_PROPOSALS_SUMMARY_04172026.md`
 and `CODE REVIEW/SOCKET_CLOSE_HANG_ANALYSIS_04172026.md`).
+
+## Tests
+
+`extras/pc-tests` builds the library's own sources on a Linux PC, with Mbed
+TLS 2.25.0 and Mbed's TLS socket as in the Opta's core and a stand-in for the
+TCP socket, and runs them against a scripted FTPS server that can be told to
+misbehave: a reply that comes late or never, a data connection that is never
+taken, a connection that ends half way, a server that hangs up. See
+[extras/pc-tests/README.md](extras/pc-tests/README.md). The same checks run
+on GitHub for every push and pull request. They do not replace a run on the
+board: the Opta's timing, its network stack and the watchdog are not part of
+them.
 
 ## Project Documentation
 
