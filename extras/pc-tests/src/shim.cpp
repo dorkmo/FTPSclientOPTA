@@ -12,6 +12,9 @@
 //     bytes count as acknowledged SHIM_RTT_US after they were written, a
 //     write takes what fits, and the writer is woken only when the buffer is
 //     empty again (TCP_SNDLOWAT works out at TCP_SND_BUF - 1 on the Opta).
+// The stand-in adds no wait of its own to these. Where the kernel has no room
+// for a write, the caller is told NSAPI_ERROR_WOULD_BLOCK, as LWIP tells it,
+// and how long to wait is the caller's affair.
 #include "Arduino.h"
 #include "netsocket/TCPSocket.h"
 #include "netsocket/NetworkInterface.h"
@@ -232,6 +235,10 @@ nsapi_error_t TCPSocket::open(NetworkInterface *net) {
     if (_fd < 0) {
         return NSAPI_ERROR_NO_SOCKET;
     }
+    if (g_shim.kernel_sndbuf > 0) {
+        int bytes = g_shim.kernel_sndbuf;
+        ::setsockopt(_fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+    }
     _open = true;
     if (g_shim_stats.sockets_live == 0) {
         g_open_index = 0;
@@ -436,15 +443,11 @@ nsapi_size_or_error_t TCPSocket::stack_send(const void *data, nsapi_size_t size)
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (g_shim.sndbuf > 0) {
-                // the model has let these bytes in: wait for the kernel
-                struct pollfd p;
-                p.fd = _fd;
-                p.events = POLLOUT;
-                p.revents = 0;
-                poll(&p, 1, 1000);
-                continue;
-            }
+            // The peer does not read and the kernel's buffers are full. With the model on or
+            // off, the answer is LWIP's: what was taken so far, or "would block". Waiting here
+            // for the kernel would keep the caller from its own time limit and progress hook
+            // for as long as the peer reads nothing.
+            g_shim_stats.kernel_full++;
             if (done > 0) {
                 break;
             }
@@ -479,6 +482,9 @@ nsapi_size_or_error_t TCPSocket::stack_recv(void *data, nsapi_size_t size) {
     for (;;) {
         ssize_t n = ::recv(_fd, data, size, 0);
         if (n >= 0) {
+            if (n > 0 && g_shim.recv_cost_us > 0) {
+                usleep((useconds_t)g_shim.recv_cost_us);
+            }
             g_shim_stats.bytes_received += (unsigned long long)n;
             return (nsapi_size_or_error_t)n; // 0: closed by the peer (ERR_CLSD maps to 0)
         }

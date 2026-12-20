@@ -9,7 +9,7 @@
 #include "IFtpsTransport.h"
 
 class NetworkInterface;
-class TCPSocket;
+class FtpsMeteredTcpSocket;
 class TLSSocketWrapper;
 
 class MbedSecureSocketFtpsTransport : public IFtpsTransport {
@@ -42,7 +42,7 @@ public:
   int getLastNsapiError() override;
 
 private:
-  bool connectSocket(TCPSocket *&socket,
+  bool connectSocket(FtpsMeteredTcpSocket *&socket,
                      const FtpEndpoint &ep,
                      bool sameHostAsControl,
                      char *error,
@@ -55,15 +55,17 @@ private:
                                       const char *expectedFingerprint,
                                       char *error,
                                       size_t errorSize);
-  bool runHandshake(TLSSocketWrapper &socket, const FtpTlsConfig &tls);
+  bool runHandshake(TLSSocketWrapper &socket,
+                    FtpsMeteredTcpSocket &tcp,
+                    const FtpTlsConfig &tls);
   void destroySockets();
   bool fingerprintFromSocket(TLSSocketWrapper &socket, char *out, size_t outLen);
   void closeControl();
 
   NetworkInterface *_network = nullptr;
-  TCPSocket *_controlSocket = nullptr;
+  FtpsMeteredTcpSocket *_controlSocket = nullptr;
   TLSSocketWrapper *_controlTls = nullptr;
-  TCPSocket *_dataSocket = nullptr;
+  FtpsMeteredTcpSocket *_dataSocket = nullptr;
   TLSSocketWrapper *_dataTls = nullptr;
   bool _controlConnected = false;
   bool _dataConnected = false;

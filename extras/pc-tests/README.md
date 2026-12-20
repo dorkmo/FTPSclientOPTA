@@ -25,6 +25,19 @@ blocks, a close that waits up to a second for the peer, four sockets at most.
 It can also model the Opta's 1,072 byte TCP send buffer (`shim sndbuf 1072`),
 which is what the check for the TLS closing message after an upload needs.
 
+A PC is not an Opta in two ways that decide whether a fault shows at all, and
+the stand-in has a knob for each (`shim/shim_control.h` lists them all):
+
+- A PC reads faster than any server writes, so it finds a connection empty
+  now and then even while the server never stops sending. A board that reads
+  slower than the server sends does not. `shim recv_cost_us N` makes every
+  read that brings bytes take N microseconds; the checks for a server that
+  floods the client (`flood`, `flood5`, `alerts`) need it to show the fault.
+- The kernel takes megabytes for a peer that has stopped reading, the Opta's
+  stack about a kilobyte. `shim kernel_sndbuf N` sets the kernel's send
+  buffer; with the scripted server's small receive buffer (`stor-stall`) a
+  writer is then held up after a few KB (`stall-up`, `stall-upm`, `pause-up`).
+
 What these tests cannot show is the Opta's own timing, its LWIP stack with
 five receive buffers, the watchdog, or a sketch. A pass here says that the
 library handles a case the way it should. It does not replace a run on the
@@ -93,7 +106,17 @@ The same job runs on GitHub for every push and pull request
   on a free port (from 4300), runs the driver and looks at the lines it
   printed. The checks named F1 to F19 and R7 carry the numbers of the
   findings in the pull request that added these tests, one fault each; the
-  others guard what worked before.
+  first five guard what worked before, and the ones from `flood` on came out
+  of that pull request's review.
+
+  A check also fails when one of its own tools went wrong, whatever the
+  driver had printed by then: the driver did not end in time, or ended in
+  another way than by returning 0 or 1 (a crash, a command it does not know),
+  or the scripted server stopped by itself, which it does when its script
+  fails. A run that hangs or crashes behind its last result line would
+  otherwise pass every check that only reads the lines before it. The check
+  `tools` holds the runner to this with a stand-in driver that goes wrong in
+  each of these ways.
 
 ## Adding a check
 
@@ -110,3 +133,8 @@ def _late_reply():
         expect(s.ok, "the upload was reported as failed: %r" % s)
         expect(s.maxgap < GAP_MS, "%d ms without a progress pulse" % s.maxgap)
 ```
+
+A new check has to fail on the code it is for. Build the library as it was
+before the fix beside the current one (`FTPS_LIB_TAG`, above) and run the
+check on both: `flood` passed on the faulty library until the reader was made
+slower than the server.

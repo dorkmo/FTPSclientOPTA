@@ -186,6 +186,8 @@ int main(int argc, char **argv) {
       else if (k == "blackhole") g_shim.blackhole_after_calls = v;
       else if (k == "kill_data_after") g_shim.kill_data_after = v;
       else if (k == "dns_dead_ms") g_shim.dns_dead_ms = (int)v;
+      else if (k == "kernel_sndbuf") g_shim.kernel_sndbuf = (int)v;
+      else if (k == "recv_cost_us") g_shim.recv_cost_us = (int)v;
       else { fprintf(stderr, "unknown shim knob %s\n", k.c_str()); return 2; }
       continue;
     } else if (c == "host" && i + 1 < argc) { host = argv[++i]; continue;
@@ -317,10 +319,10 @@ int main(int argc, char **argv) {
              g_shim_stats.objects_live, client.lastPhase(), extra.c_str(), err);
     }
   }
-  printf("end: failures=%d opens=%d closes=%d live=%d max_live=%d refused=%d fin=%d close_wait_ms=%lld model_blocks=%d partial=%d dns=%d io_calls=%ld dead=%d killed=%d\n",
+  printf("end: failures=%d opens=%d closes=%d live=%d max_live=%d refused=%d fin=%d close_wait_ms=%lld model_blocks=%d partial=%d dns=%d io_calls=%ld dead=%d killed=%d kernel_full=%d\n",
          failures, g_shim_stats.opens, g_shim_stats.closes, g_shim_stats.sockets_live, g_shim_stats.sockets_live_max,
          g_shim_stats.open_refused, g_shim_stats.fin_sent, g_shim_stats.close_wait_us / 1000,
          g_shim_stats.model_blocks, g_shim_stats.model_partial_writes, g_shim_stats.dns_queries,
-         g_shim_stats.io_calls, g_shim_stats.blackholed, g_shim_stats.killed);
+         g_shim_stats.io_calls, g_shim_stats.blackholed, g_shim_stats.killed, g_shim_stats.kernel_full);
   return failures ? 1 : 0;
 }

@@ -20,11 +20,22 @@ struct FtpsReplyReader;
 //
 // Every wait inside the library has a time limit and calls the hook at
 // least every few milliseconds while it waits, so a call cannot stay silent
-// for long and cannot wait for ever. The one exception is the TCP connect of
-// the control connection and of each data connection: Mbed's connect() blocks
-// until the network stack gives up (about 18 s for a host that does not
-// answer, about 31 s when not even ARP is answered) and nothing runs in the
-// meantime, the hook included.
+// for long and cannot wait for ever. A server cannot stretch a limit by
+// keeping the library busy either: replies that are passed over buy no time,
+// and the TLS layer is handed one record's worth of input per call.
+//
+// Three stretches are inside Mbed and out of the library's reach. Nothing of
+// the sketch runs during them, the hook included, so a sketch with a watchdog
+// has to cover them on its own (see the README):
+//  - The name lookup at the start of connect() and discoverFingerprint(),
+//    when the host is given as a name. Mbed's resolver waits for the DNS
+//    server inside the call: with the Opta core's settings three tries of
+//    5 s, so about 15 s when no answer comes. A host given as an IP address
+//    is not looked up.
+//  - The TCP connect of the control connection and of each data connection.
+//    Mbed's connect() blocks until the network stack gives up: about 18 s for
+//    a host that does not answer, about 31 s when not even ARP is answered.
+//  - Closing a connection whose peer has gone silent: up to one second.
 typedef void (*FtpsProgressCallback)();
 void setFtpsClientProgressHook(FtpsProgressCallback hook);
 

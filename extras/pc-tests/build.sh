@@ -37,10 +37,12 @@ if [ ! -f "$B/libmbedtls.a" ]; then
   ar rcs "$B/libmbedtls.a" "$B"/mbedtls/*.o
 fi
 
-# What stands under the library: the stand-in, Mbed's TLS socket and address code
+# What stands under the library: the stand-in, Mbed's TLS socket and address code. Built again
+# when the source or one of the stand-in's headers is newer; the driver, which is built every
+# time, shares those headers, and the two have to agree on them.
 for f in "$HERE/src/shim.cpp" "$W/patched/TLSSocketWrapper.cpp" "$M/connectivity/netsocket/source/SocketAddress.cpp"; do
   o=$B/obj/$(basename "$f" .cpp).o
-  if [ ! -f "$o" ] || [ "$f" -nt "$o" ]; then
+  if [ ! -f "$o" ] || [ -n "$(find "$f" "$HERE/shim" -newer "$o" -print -quit)" ]; then
     g++ -std=gnu++14 -O1 -g -w -I"$HERE/shim_sa" $DEFS $INC -c "$f" -o "$o"
   fi
 done

@@ -4,7 +4,11 @@
 # Usage: python3 fake_ftps.py PORT CERT_AND_KEY.pem [scenario,scenario=value,...]
 # It listens on FTPS_BIND (default 127.0.0.1); the login is ftptest / secret.
 # One control connection at a time, files kept in memory. Every command and
-# reply is logged with a time stamp. Scenarios (comma separated, argv[3]):
+# reply is logged with a time stamp. A session that ends because the connection
+# failed or the client went away is logged and the server goes on. An error of
+# the script itself ends the whole server with exit code 3, so that no check
+# takes the closed connection for the library's doing.
+# Scenarios (comma separated, argv[3]):
 #   silent-banner        accept the connection, never say anything
 #   slow-banner=S        send the banner after S seconds
 #   long-banner=N        send a multi-line banner of about N bytes
@@ -41,7 +45,14 @@
 #   seed=NAME:BYTES      start with a file of that name and size
 #   pasv-seven           PASV answer with seven numbers instead of six
 #   second-mark          send a second 1xx mark before the reply that ends a transfer
-import os, socket, ssl, sys, time, threading
+#   mark-flood=S         before the reply that ends a transfer, send 1xx marks for S seconds,
+#                        one right after the other
+#   stor-stall=S         take an upload's data connection, then read nothing for S seconds; the
+#                        connection's receive buffer is small, so the sender is soon held up
+#   alert-flood=S        accept AUTH TLS, then send TLS warning alerts for S seconds, one right
+#                        after the other, in place of the handshake (a TLS client passes over
+#                        such a record and goes on to the next)
+import os, socket, ssl, sys, time, threading, traceback
 
 BIND = os.environ.get("FTPS_BIND", "127.0.0.1")   # the address to listen on
 
@@ -88,6 +99,19 @@ class Session:
             self.buf += d
         line, _, self.buf = self.buf.partition(b"\n")
         return line.rstrip(b"\r").decode("latin-1")
+    def before_final(self):
+        # what the scenarios put in front of the reply that ends a transfer
+        if "second-mark" in scn: self.send("125 Still working on it.")
+        if "mark-flood" in scn:
+            secs = float(scn["mark-flood"]); marks = 0
+            block = b"125 Still working on it.\r\n" * 20
+            log("-> 1xx marks, one right after the other, for %s s" % scn["mark-flood"])
+            end = time.time() + secs
+            try:
+                while time.time() < end:
+                    self.c.sendall(block); marks += 20
+            finally:
+                log("-> %d marks sent" % marks)
     def norm(self, p):
         if not p.startswith("/"):
             p = self.cwd.rstrip("/") + "/" + p
@@ -160,6 +184,17 @@ class Session:
                     return
             if cmd == "AUTH":
                 self.send("234 AUTH TLS ok")
+                if "alert-flood" in scn:
+                    # a record of the type alert (21), TLS 1.2, 2 bytes: warning (1), user_canceled (90)
+                    block = bytes([21, 3, 3, 0, 2, 1, 90]) * 100; alerts = 0
+                    log("-> TLS warning alerts, one right after the other, for %s s" % scn["alert-flood"])
+                    end = time.time() + float(scn["alert-flood"])
+                    try:
+                        while time.time() < end:
+                            self.c.sendall(block); alerts += 100
+                    finally:
+                        log("-> %d alerts sent" % alerts)
+                    return
                 if "tls-stall" in scn:
                     log("holding the connection without a handshake"); time.sleep(float(scn.get("hold", "60"))); return
                 try:
@@ -189,7 +224,11 @@ class Session:
             elif cmd == "NOOP": self.send("200 NOOP ok")
             elif cmd == "PASV":
                 if self.pasv: self.pasv.close()
-                self.pasv = socket.socket(); self.pasv.bind((BIND, 0)); self.pasv.listen(1)
+                self.pasv = socket.socket()
+                if "stor-stall" in scn:
+                    # set before listen(), so that the data connection has it from its first byte
+                    self.pasv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+                self.pasv.bind((BIND, 0)); self.pasv.listen(1)
                 p = self.pasv.getsockname()[1]
                 ip = scn.get("pasv-ip", BIND).replace(".", ",")
                 if "pasv-seven" in scn:
@@ -202,6 +241,9 @@ class Session:
                 d = self.data_conn()
                 if d is None: continue
                 data = b""; clean = True
+                if "stor-stall" in scn:
+                    log("upload %s: reading nothing for %s s" % (arg, scn["stor-stall"]))
+                    time.sleep(float(scn["stor-stall"]))
                 try:
                     while True:
                         chunk = d.recv(65536)
@@ -227,7 +269,7 @@ class Session:
                 files[self.norm(arg)] = data
                 if "no226" in scn: continue
                 if "late226" in scn: time.sleep(float(scn["late226"]))
-                if "second-mark" in scn: self.send("125 Still working on it.")
+                self.before_final()
                 if "stor-451" in scn: self.send("451 Requested action aborted: local error in processing.")
                 else: self.send("226 Transfer complete")
             elif cmd == "RETR":
@@ -259,7 +301,7 @@ class Session:
                         d.unwrap().close() if hasattr(d, "unwrap") else d.close()
                 except Exception as e:
                     log("download error: %r" % (e,))
-                if "second-mark" in scn: self.send("125 Still working on it.")
+                self.before_final()
                 if "early226" not in scn: self.send("226 Transfer complete")
             elif cmd in ("LIST", "MLSD", "NLST"):
                 d = self.data_conn()
@@ -269,7 +311,7 @@ class Session:
                     d.sendall(text.encode()); d.unwrap().close()
                 except Exception as e:
                     log("list error: %r" % (e,))
-                if "second-mark" in scn: self.send("125 Still working on it.")
+                self.before_final()
                 self.send("226 Transfer complete")
             elif cmd == "SIZE":
                 if "size-slow" in scn and not ("size-slow-once" in scn and getattr(self, "size_done", False)):
@@ -324,8 +366,12 @@ while True:
         s = Session(conn)
         try:
             s.run()
-        except Exception as e:
-            log("session error: %r" % (e,))
+        except OSError as e:
+            # the connection failed or the client went away (ssl.SSLError is an OSError too)
+            log("session ended: %r" % (e,))
+        except Exception:
+            log("script error, the server stops:\n" + traceback.format_exc())
+            os._exit(3)
         finally:
             try: s.c.close()
             except Exception: pass

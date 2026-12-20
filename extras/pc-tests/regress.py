@@ -14,6 +14,12 @@ message, time taken, progress pulses and the longest stretch without one.
     python3 regress.py -v              show every run of the driver
 
 Exit code 0 when every check passed. Needs only Python's standard library.
+
+A check fails as well when one of its own tools went wrong, whatever the driver
+had printed by then: the driver did not end in time, or ended in another way
+than by returning 0 or 1 (a crash, a command it does not know), or the scripted
+server ended by itself. Otherwise a run that hangs or crashes after its last
+result line would pass every check that only reads the lines before it.
 """
 import argparse
 import concurrent.futures
@@ -101,13 +107,25 @@ class Fake:
                 s.close()
         raise Failed("the scripted server did not start (see %s)" % self.log_path)
 
-    def __exit__(self, *exc):
+    def __exit__(self, exc_type, exc, tb):
+        # The server runs until it is stopped here. One that is gone already broke on the way
+        # (it ends itself when its script fails), and a connection it dropped for that reason
+        # looks to the driver like a fault of the kind many checks ask for.
+        ended = self.proc.poll()
         self.proc.terminate()
         try:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.proc.kill()
         self.log.close()
+        if ended is None:
+            return False
+        gone = "the scripted server ended by itself with exit code %s (see %s)" % (ended, self.log_path)
+        if exc_type is None:
+            raise Failed(gone)
+        if exc_type is Failed:
+            raise Failed("%s\n%s" % (exc, gone))
+        return False
 
     def text(self):
         with open(self.log_path) as f:
@@ -162,9 +180,10 @@ def pinned_fingerprint():
         return f.read().strip()
 
 
-def drive(port, *args, fp=None, pem=None, host=None, sni=None, timeout=150, env=None):
+def drive(port, *args, fp=None, pem=None, host=None, sni=None, timeout=150, env=None, program=None):
     """One run of the test driver: a list of commands against one server."""
-    cmd = [ARGS.driver, "--host", host or ARGS.bind, "--port", str(port), "--user", "ftptest", "--pass", "secret"]
+    cmd = list(program or [ARGS.driver])
+    cmd += ["--host", host or ARGS.bind, "--port", str(port), "--user", "ftptest", "--pass", "secret"]
     if pem:
         cmd += ["--pem", os.path.join(ARGS.certs, pem)]
     else:
@@ -174,14 +193,28 @@ def drive(port, *args, fp=None, pem=None, host=None, sni=None, timeout=150, env=
     cmd += [str(a) for a in args]
     full_env = dict(os.environ)
     full_env.update(env or {})
+    shown = " ".join(shlex.quote(c) for c in cmd)
     try:
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, env=full_env)
-        out = p.stdout.decode("utf-8", "replace")
     except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"").decode("utf-8", "replace") + "\n(driver stopped after %d s)" % timeout
+        out = (e.stdout or b"").decode("utf-8", "replace")
+        if ARGS.verbose:
+            sys.stderr.write("$ %s\n%s\n(stopped after %d s)\n" % (shown, out, timeout))
+        raise Failed("the driver did not end within %d s and was stopped. Its output until then:\n%s" % (timeout, out))
+    out = p.stdout.decode("utf-8", "replace")
     if ARGS.verbose:
-        sys.stderr.write("$ %s\n%s\n" % (" ".join(shlex.quote(c) for c in cmd), out))
-    return Run(out)
+        sys.stderr.write("$ %s\n%s(exit code %d)\n" % (shown, out, p.returncode))
+    # The driver returns 0 when every command worked and 1 when one failed, which is what many
+    # checks ask for. Anything else is the driver itself going wrong: a crash (a negative number
+    # here), or 2 for a command or a knob it does not know.
+    if p.returncode not in (0, 1):
+        raise Failed("the driver ended abnormally (exit code %d). Its output:\n%s" % (p.returncode, out))
+    run = Run(out)
+    # Its last line counts the failed commands, and the exit code is made from that count.
+    failures = run.end.get("failures")
+    expect(failures is not None and (failures == "0") == (p.returncode == 0),
+           "the driver's exit code %d does not fit its last line:\n%s" % (p.returncode, out))
+    return run
 
 
 # ---------------------------------------------------------------------------------------------
@@ -606,6 +639,159 @@ def _r7():
         expect(r.end.get("failures") == "0", "a step failed:\n" + r.out)
 
 
+# ---------------------------------------------------------------------------------------------
+# What the review of that pull request found.
+
+# A read that brings bytes costs this many microseconds in the two checks below. A PC takes
+# replies in faster than the scripted server writes them and finds the connection empty now and
+# then; with this cost the marks are there whenever the library looks, as on a slower board.
+SLOW_READER_US = 300
+
+
+@check("flood", "1xx marks sent without a pause do not hold an upload's last reply past its 15 s")
+def _flood():
+    # Every mark is a whole reply. A wait that looks at the clock and calls the progress hook
+    # only while no whole reply is there does neither for as long as the marks keep coming, and
+    # then takes the 226 behind them: an upload reported as done after 25 s and more, without
+    # one pulse in all that time.
+    with Fake("mark-flood=25") as f:
+        r = drive(f.port, "shim", "recv_cost_us", SLOW_READER_US, "begin", "connect", "store", "a.bin", 3000, "alive")
+        s = r.step("store")
+        expect(not s.ok and s.err == "ConnectionFailed", "expected ConnectionFailed: %r" % s)
+        expect(14000 <= s.ms <= 17000, "took %d ms" % s.ms)
+        expect(s.maxgap < GAP_MS, "%d ms without a progress pulse" % s.maxgap)
+        expect(not r.step("alive").ok, "the session should be closed")
+
+
+@check("flood5", "nor a given-up download's last reply past its 5 s")
+def _flood5():
+    # 3,000 bytes into a buffer of 2,000: the download is given up, and the reply the server
+    # still owes gets 5 s. The marks go on for 14.
+    with Fake("mark-flood=14,seed=seed.bin:3000") as f:
+        r = drive(f.port, "shim", "recv_cost_us", SLOW_READER_US, "begin", "connect", "retr", "seed.bin", 2000, "alive")
+        s = r.step("retr")
+        expect(not s.ok and s.err == "ConnectionFailed", "expected ConnectionFailed: %r" % s)
+        expect(s.extra["bytesRead"] == "0", "bytesRead is %s" % s.extra["bytesRead"])
+        expect(4500 <= s.ms <= 7500, "took %d ms" % s.ms)
+        expect(s.maxgap < GAP_MS, "%d ms without a progress pulse" % s.maxgap)
+        expect(not r.step("alive").ok, "the session should be closed")
+
+
+@check("alerts", "TLS warning alerts sent without a pause do not hold a handshake past its 15 s")
+def _alerts():
+    # The TLS layer passes over a warning alert and takes the next record, for as long as bytes
+    # are there. Handed all the peer sends, it stays in one call for as long as the alerts keep
+    # coming: connect() without a pulse for 25 s and more, and that before a certificate is seen.
+    # A read costs 50 microseconds here (see SLOW_READER_US). Every alert is two reads, and one
+    # call may take in 2,633 alerts, so a higher cost would make the calls themselves long.
+    with Fake("alert-flood=25") as f:
+        r = drive(f.port, "shim", "recv_cost_us", 50, "begin", "connect")
+        s = r.step("connect")
+        expect(not s.ok and s.err == "ControlTlsHandshakeFailed", "expected ControlTlsHandshakeFailed: %r" % s)
+        expect(14000 <= s.ms <= 16500, "took %d ms" % s.ms)
+        expect(s.maxgap < GAP_MS, "%d ms without a progress pulse" % s.maxgap)
+        expect(r.end.get("live") == "0", "a socket was left open: " + str(r.end))
+
+
+def _stalled_upload(*knobs):
+    # The server takes the data connection and reads nothing for 45 s. Its receive buffer and
+    # this side's kernel buffer hold a few KB, so it is the kernel that has no room for the
+    # writer's bytes. The library has to be told so, and not be kept waiting for the server.
+    with Fake("stor-stall=45") as f:
+        r = drive(f.port, "shim", "kernel_sndbuf", 4096, *knobs,
+                  "begin", "connect", "store", "a.bin", 1000000, "alive")
+        s = r.step("store")
+        expect(not s.ok and s.err == "ConnectionFailed", "expected ConnectionFailed: %r" % s)
+        # 15 s in which no byte is taken, 5 s for the reply the server still owes, a second a close
+        expect(19000 <= s.ms <= 24000, "took %d ms" % s.ms)
+        expect(s.maxgap < GAP_MS, "%d ms without a progress pulse" % s.maxgap)
+        expect(not r.step("alive").ok, "the session should be closed")
+        return r
+
+
+@check("stall-up", "an upload whose receiver stops reading is given up after 15 s, with pulses")
+def _stall_up():
+    _stalled_upload()
+
+
+@check("stall-upm", "the same through the model of the Opta's 1,072 byte send buffer")
+def _stall_upm():
+    r = _stalled_upload("shim", "sndbuf", 1072, "shim", "rtt_us", 300)
+    # the stand-in counts the writes that the kernel had no room for; the real stack has no such count
+    if "kernel_full" in r.end:
+        expect(int(r.end["kernel_full"]) > 0, "the kernel never held the writer up: only the model did")
+
+
+@check("pause-up", "an upload whose receiver pauses for 4 s goes on after it and arrives whole")
+def _pause_up():
+    # the writer is told "would block" for 4 s, with and without the model, and nothing of the
+    # file may be lost or sent twice over it
+    for knobs in ((), ("shim", "sndbuf", 1072, "shim", "rtt_us", 300)):
+        with Fake("stor-stall=4") as f:
+            r = drive(f.port, "shim", "kernel_sndbuf", 4096, *knobs, "begin", "connect",
+                      "store", "a.bin", 200000, "size", "a.bin", "retr", "a.bin", 200001, "quit")
+            s, g = r.step("store"), r.step("retr")
+            expect(s.ok, "the upload failed: %r" % s)
+            expect(3500 <= s.ms <= 12000, "took %d ms" % s.ms)
+            expect(s.maxgap < GAP_MS, "%d ms without a progress pulse" % s.maxgap)
+            expect(r.step("size").extra["bytes"] == "200000", "SIZE says %s" % r.step("size").extra["bytes"])
+            expect(g.ok and g.extra["sum"] == s.extra["sum"], "what arrived is not what was sent: %r" % g)
+            if "kernel_full" in r.end:
+                expect(int(r.end["kernel_full"]) > 0, "the kernel never held the writer up")
+
+
+# A stand-in for the driver that prints a good run and then goes wrong in the way named last.
+BAD_DRIVER = r'''
+import os, signal, sys, time
+print('alive                        => ok   err=None nsapi=0 ms=1 pulses=1 maxgap_ms=0 live=0 objs=0 '
+      'phase=idle msg=""')
+print("end: failures=0 live=0", flush=True)
+how = sys.argv[-1]
+if how == "hang":
+    time.sleep(600)
+elif how == "crash":
+    os.kill(os.getpid(), signal.SIGSEGV)
+elif how in ("2", "1"):
+    sys.exit(int(how))
+'''
+
+
+@check("tools", "a driver that hangs or crashes after its last line, or a server that stopped, fails a check")
+def _tools():
+    path = os.path.join(ARGS.logs, "bad_driver_%d.py" % os.getpid())
+    with open(path, "w") as f:
+        f.write(BAD_DRIVER)
+    bad = [sys.executable, path]
+
+    def refused(how, does, wanted, **kw):
+        try:
+            r = drive(1, how, program=bad, **kw)
+        except Failed as e:
+            expect(wanted in str(e), "a driver that %s was refused, but not for that: %s" % (does, e))
+            return
+        raise Failed("a driver that %s after a good last line passed:\n%s" % (does, r.out))
+
+    r = drive(1, "well", program=bad)
+    expect(r.step("alive").ok and r.end.get("failures") == "0", "the stand-in driver's good run was not read: " + r.out)
+    refused("hang", "hangs", "did not end within", timeout=3)
+    refused("crash", "crashes", "ended abnormally")
+    # 2 is the driver's answer to a command it does not know
+    refused("2", "ends with exit code 2", "ended abnormally")
+    # 1 says "a command failed", and the last line counted none
+    refused("1", "ends with exit code 1", "does not fit")
+
+    # "hangup=soon" is a fault in the script: the server stops at the first command after the
+    # login, and the driver sees a closed connection, which is what a check like F6 asks for.
+    try:
+        with Fake("hangup=soon") as f:
+            r = drive(f.port, "begin", "connect")
+            expect(not r.step("connect").ok, "connect() worked against a server that stopped: %r" % r.step("connect"))
+    except Failed as e:
+        expect("ended by itself" in str(e), "a server that stopped was not noticed: %s" % e)
+    else:
+        raise Failed("a scripted server that stopped by itself went unnoticed")
+
+
 def main():
     global ARGS
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -638,6 +824,11 @@ def main():
         return 2
     os.makedirs(ARGS.logs, exist_ok=True)
     only = set(x for x in ARGS.only.split(",") if x)
+    unknown = sorted(only - set(c[0] for c in CHECKS))
+    if unknown:
+        # a name that fits no check would otherwise run nothing and report that nothing failed
+        print("no check is called %s (--list shows the names)" % ", ".join(unknown))
+        return 2
     todo = [c for c in CHECKS if not only or c[0] in only]
 
     def one(c):

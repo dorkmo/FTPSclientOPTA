@@ -413,6 +413,12 @@ int ftpWaitReply(IFtpsTransport &transport,
 
 // Waits for the reply that ends a transfer, for at most timeoutMs in all. A
 // further 1xx mark is not that reply and is passed over.
+//
+// A mark buys no time: the limit holds for the marks and the waits between
+// them together. ftpWaitReply() looks at the clock and calls the progress
+// hook only while it has no whole reply, so a server that sends one mark
+// right after the other would keep both from happening for as long as it
+// goes on. That is why both are done here for every mark that is passed over.
 int ftpWaitFinalReply(IFtpsTransport &transport,
                       FtpsReplyReader &reader,
                       uint32_t timeoutMs) {
@@ -423,6 +429,11 @@ int ftpWaitFinalReply(IFtpsTransport &transport,
     int result = ftpWaitReply(transport, reader, left);
     if (result < 100 || result >= 200) {
       return result;
+    }
+
+    ftpsProgressPulse();
+    if (millis() - start >= timeoutMs) {
+      return FTPS_REPLY_TIMEOUT;
     }
   }
 }

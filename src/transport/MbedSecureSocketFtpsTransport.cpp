@@ -21,6 +21,53 @@
 #include "mbedtls/sha256.h"
 #include "mbedtls/version.h"
 
+// The most bytes that the TLS layer is handed during one call of the
+// transport: one TLS record of the largest size (RFC 5246: a header of 5
+// bytes and up to 16,384 + 2,048 bytes behind it).
+//
+// Mbed TLS passes over some records by itself and goes straight on to the
+// next one; a warning alert is such a record. As long as bytes are there it
+// does not return. A peer that sends such records faster than the board reads
+// them would hold a single call (a step of the handshake, a read of one byte)
+// for as long as it keeps sending, with no look at the clock and no progress
+// pulse, and it can do so before its certificate has been seen. With this
+// limit the TLS layer is told "nothing more for now" instead. The call
+// returns, and the loop that made it goes round as it does for a peer that is
+// slow: pulse, time limit, next call.
+//
+// A read never needs more than the record it is in, so traffic that is in
+// order does not meet the limit. A handshake that brings more than this in
+// one go is taken in over two calls.
+static const size_t FTPS_TLS_INPUT_PER_CALL = 5U + 16384U + 2048U;
+
+// The TCP socket under Mbed's TLS socket. recv() hands out no more than was
+// allowed since the last allowInput(); everything else is TCPSocket's own.
+class FtpsMeteredTcpSocket : public TCPSocket {
+public:
+	void allowInput(size_t bytes) {
+		_inputAllowed = bytes;
+	}
+
+	nsapi_size_or_error_t recv(void *data, nsapi_size_t size) override {
+		if (_inputAllowed == 0) {
+			return NSAPI_ERROR_WOULD_BLOCK;
+		}
+
+		if (size > _inputAllowed) {
+			size = static_cast<nsapi_size_t>(_inputAllowed);
+		}
+
+		nsapi_size_or_error_t taken = TCPSocket::recv(data, size);
+		if (taken > 0) {
+			_inputAllowed -= static_cast<size_t>(taken);
+		}
+		return taken;
+	}
+
+private:
+	size_t _inputAllowed = 0;
+};
+
 namespace {
 
 // Given to the TCP socket before connect(). Mbed's LWIP connect() blocks
@@ -88,7 +135,7 @@ static const uint32_t FTPS_TLS_HANDSHAKE_TIMEOUT_MS = 15000;
 // file's last bytes, and a closing message that finds no room was dropped.
 // A server that insists on it discards the upload: vsftpd answers 426, and
 // pyftpdlib never answers and keeps an empty file.
-void ftpsReleaseSocketPair(TLSSocketWrapper *&tls, TCPSocket *&tcp,
+void ftpsReleaseSocketPair(TLSSocketWrapper *&tls, FtpsMeteredTcpSocket *&tcp,
 													 uint32_t closeNotifyWaitMs = 0) {
 	// (a) Request abortive close (TCP RST instead of FIN/ACK handshake).
 	// Not after an upload (closeNotifyWaitMs > 0): a reset would throw away
@@ -265,6 +312,7 @@ MbedSecureSocketFtpsTransport::~MbedSecureSocketFtpsTransport() {
 }
 
 bool MbedSecureSocketFtpsTransport::runHandshake(TLSSocketWrapper &socket,
+																								 FtpsMeteredTcpSocket &tcp,
 																								 const FtpTlsConfig &tls) {
 	// The wrapper's timeout is 0 (see configureTlsSocket), so its connect()
 	// returns as soon as it would have to wait: NSAPI_ERROR_IN_PROGRESS from
@@ -272,8 +320,13 @@ bool MbedSecureSocketFtpsTransport::runHandshake(TLSSocketWrapper &socket,
 	// is done here, which gives the handshake one time limit and lets the
 	// progress hook run. A server that took the connection and then never
 	// answered used to hold the caller for the socket timeout with no pulse.
+	//
+	// Each call may take in FTPS_TLS_INPUT_PER_CALL bytes at most (see there),
+	// so a peer that keeps the TLS layer busy cannot keep it from coming back
+	// here either.
 	_lastTlsFailure = FtpTlsFailure::None;
 	unsigned long start = millis();
+	tcp.allowInput(FTPS_TLS_INPUT_PER_CALL);
 	nsapi_error_t result = socket.connect();
 	while (result == NSAPI_ERROR_IN_PROGRESS || result == NSAPI_ERROR_ALREADY) {
 		ftpsProgressPulse();
@@ -283,6 +336,7 @@ bool MbedSecureSocketFtpsTransport::runHandshake(TLSSocketWrapper &socket,
 			return false;
 		}
 		delay(ftpsPollPauseMs(millis() - start));
+		tcp.allowInput(FTPS_TLS_INPUT_PER_CALL);
 		result = socket.connect();
 	}
 
@@ -310,7 +364,7 @@ void MbedSecureSocketFtpsTransport::destroySockets() {
 	}
 }
 
-bool MbedSecureSocketFtpsTransport::connectSocket(TCPSocket *&socket,
+bool MbedSecureSocketFtpsTransport::connectSocket(FtpsMeteredTcpSocket *&socket,
 																									const FtpEndpoint &ep,
 																									bool sameHostAsControl,
 																									char *error,
@@ -328,6 +382,12 @@ bool MbedSecureSocketFtpsTransport::connectSocket(TCPSocket *&socket,
 		haveAddress = (_controlSocket->getpeername(&address) == NSAPI_ERROR_OK);
 	}
 
+	// Only the control connection of a host given as a name gets a query
+	// here: Mbed takes an IP address as it is. Its resolver waits for the DNS
+	// server inside this call, three tries of 5 s with the Opta core's
+	// settings, and nothing of the caller runs meanwhile, the progress hook
+	// included. Like the connect() below, this wait is not the library's to
+	// bound; the README lists both.
 	if (!haveAddress &&
 			_network->gethostbyname(ep.host, &address) != NSAPI_ERROR_OK) {
 		return failWith(error, errorSize, "DNS lookup failed.");
@@ -336,7 +396,7 @@ bool MbedSecureSocketFtpsTransport::connectSocket(TCPSocket *&socket,
 	address.set_port(ep.port);
 
 	if (socket == nullptr) {
-		socket = new (std::nothrow) TCPSocket();
+		socket = new (std::nothrow) FtpsMeteredTcpSocket();
 		if (socket == nullptr) {
 			return failWith(error, errorSize, "Failed to allocate TCPSocket.");
 		}
@@ -500,7 +560,7 @@ bool MbedSecureSocketFtpsTransport::upgradeControlToTls(const FtpTlsConfig &tls,
 		return false;
 	}
 
-	if (!runHandshake(*_controlTls, tls)) {
+	if (!runHandshake(*_controlTls, *_controlSocket, tls)) {
 		// Use the non-blocking release helper — direct delete would
 		// re-enter Mbed's blocking close path on some cores.
 		ftpsReleaseSocketPair(_controlTls, _controlSocket);
@@ -531,15 +591,16 @@ bool MbedSecureSocketFtpsTransport::upgradeControlToTls(const FtpTlsConfig &tls,
 }
 
 int MbedSecureSocketFtpsTransport::ctrlRead(uint8_t *buf, size_t len) {
+	if (_controlSocket == nullptr) {
+		return NSAPI_ERROR_NO_SOCKET;
+	}
+
+	_controlSocket->allowInput(FTPS_TLS_INPUT_PER_CALL);
 	if (_controlTls != nullptr) {
 		return _controlTls->recv(buf, len);
 	}
 
-	if (_controlSocket != nullptr) {
-		return _controlSocket->recv(buf, len);
-	}
-
-	return NSAPI_ERROR_NO_SOCKET;
+	return _controlSocket->recv(buf, len);
 }
 
 int MbedSecureSocketFtpsTransport::ctrlWrite(const uint8_t *buf, size_t len) {
@@ -572,7 +633,8 @@ bool MbedSecureSocketFtpsTransport::openProtectedDataChannel(const FtpEndpoint &
 }
 
 int MbedSecureSocketFtpsTransport::dataRead(uint8_t *buf, size_t len) {
-	if (_dataTls != nullptr) {
+	if (_dataTls != nullptr && _dataSocket != nullptr) {
+		_dataSocket->allowInput(FTPS_TLS_INPUT_PER_CALL);
 		return _dataTls->recv(buf, len);
 	}
 
@@ -695,7 +757,7 @@ bool MbedSecureSocketFtpsTransport::upgradeDataToTls(const FtpTlsConfig &tls,
 	// connections of this client.
 
 	ftpsTransportTrace("xport:data:tls-handshake-start");
-	bool handshakeOk = runHandshake(*_dataTls, tls);
+	bool handshakeOk = runHandshake(*_dataTls, *_dataSocket, tls);
 	ftpsTransportTrace("xport:data:tls-handshake-done");
 	if (!handshakeOk) {
 		closeData();

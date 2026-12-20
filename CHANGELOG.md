@@ -26,6 +26,13 @@ Waits and the watchdog:
   command waited its full 15 seconds. A `421` was reported as the failure of
   the command at hand and the session was kept. Both now end the call at
   once with `ConnectionFailed`, close the session, and say which it was.
+- A peer that sent TLS warning alerts one right after the other held a call
+  for as long as it kept on, with no progress pulse, and it could do so
+  before its certificate had been looked at: Mbed TLS passes over such a
+  record and takes the next one without returning. In the test a 25 second
+  stream of alerts held `connect()` for 46 seconds. The TLS layer is now
+  handed one record's worth of input (18,437 bytes) per call, so every call
+  comes back to the library and the time limits hold.
 
 Uploads and downloads:
 - After an upload whose last bytes filled the 1,072 byte TCP send buffer, the
@@ -64,6 +71,9 @@ Arguments and replies:
   anything is sent.
 - A `PASV` reply without brackets was not understood.
 - A second `1xx` mark during a transfer was taken for the reply that ends it.
+  Marks are now passed over. They buy no time: the reply's limit holds for
+  the marks and the waits between them together, and the progress hook is
+  called for each mark.
 
 Error codes:
 - A TLS handshake that failed for any reason on the control connection was
@@ -75,9 +85,12 @@ Error codes:
 
 ### Changed
 - Every socket is non-blocking once its TCP connection is up, and all waiting
-  is done by the library with a progress pulse every few milliseconds. The
-  one exception is Mbed's TCP `connect()`, which blocks until the network
-  stack gives up (see README, "Watchdog and long operations").
+  is done by the library with a progress pulse every few milliseconds. Three
+  stretches inside Mbed stay out of its reach: the name lookup of a host
+  given as a name (about 15 s when the DNS server does not answer), the TCP
+  `connect()`, which blocks until the network stack gives up, and up to a
+  second for closing a connection whose peer is silent (see README,
+  "Watchdog and long operations").
 - A data connection goes to the address the control connection reached. The
   host name is no longer looked up again for every transfer.
 - `reconnect()` works with a root CA (`ImportedCert`) as well.
@@ -91,7 +104,7 @@ Error codes:
 
 ### Added
 - `extras/pc-tests`: the library's sources built on a Linux PC with Mbed TLS
-  2.25.0 and Mbed's TLS socket, a scripted FTPS server with faults, and 38
+  2.25.0 and Mbed's TLS socket, a scripted FTPS server with faults, and 45
   regression checks. A new workflow runs them for every push and pull
   request.
 

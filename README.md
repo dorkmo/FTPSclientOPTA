@@ -198,10 +198,15 @@ setFtpsClientProgressHook(ftpsProgress);
 | The reply that ends a transfer the library has given up | 5 s, then the session is closed |
 | Room in the send buffer for the TLS closing message after an upload | 3 s |
 
-Two stretches are outside the library's reach:
+A server cannot stretch these limits by keeping the library busy. Further `1xx` replies at the end of a transfer are passed over, but they buy no time and the hook is called for each. The TLS layer is handed at most one record's worth of input (18,437 bytes) per call, so records that it passes over by itself, such as warning alerts, cannot hold a call either; while such a stream lasts, the hook is called once for every 18 KB of it instead of every few milliseconds.
 
-- **The TCP connect** of the control connection and of each data connection. Mbed's `connect()` blocks until the network stack itself gives up, and nothing of the sketch runs meanwhile, the hook included. Running the Opta's LWIP code on a PC gave about 18 s for a host that does not answer and about 31 s for a host on the same network that is switched off (no ARP answer). With a 30 s watchdog a server that is off can therefore reset the board, unless the sketch covers these calls in another way, for example a ticker that services the watchdog a bounded number of times while a library call is in progress.
+Three stretches are inside Mbed and outside the library's reach. Nothing of the sketch runs during them, the hook included:
+
+- **The name lookup** at the start of `connect()` and `discoverFingerprint()`, when the host is given as a name. Mbed's resolver waits for the DNS server inside the call. With the Opta core's settings it asks three times and waits 5 s each time, so a DNS server that does not answer holds the call for about 15 s before it fails (read from Mbed's source and the core's settings, not measured). The name is looked up once per session, not once per transfer, and a host given as an IP address is not looked up at all.
+- **The TCP connect** of the control connection and of each data connection. Mbed's `connect()` blocks until the network stack itself gives up. Running the Opta's LWIP code on a PC gave about 18 s for a host that does not answer and about 31 s for a host on the same network that is switched off (no ARP answer).
 - **Closing a connection whose peer has gone silent** takes up to one second inside the stack.
+
+With a 30 s watchdog a server that is off can therefore reset the board, and a name lookup that is answered on its last try adds its 15 s in front of the connect. A sketch has to cover these calls in another way, for example with a ticker that services the watchdog a bounded number of times while a library call is in progress.
 
 The trace callback (`setTraceCallback()`) reports each protocol phase and is meant for diagnostics. It is called from the calling thread, so what it does adds to the time of the call.
 
@@ -347,7 +352,8 @@ and `CODE REVIEW/SOCKET_CLOSE_HANG_ANALYSIS_04172026.md`).
 TLS 2.25.0 and Mbed's TLS socket as in the Opta's core and a stand-in for the
 TCP socket, and runs them against a scripted FTPS server that can be told to
 misbehave: a reply that comes late or never, a data connection that is never
-taken, a connection that ends half way, a server that hangs up. See
+taken, a connection that ends half way, a server that hangs up or that never
+stops sending. See
 [extras/pc-tests/README.md](extras/pc-tests/README.md). The same checks run
 on GitHub for every push and pull request. They do not replace a run on the
 board: the Opta's timing, its network stack and the watchdog are not part of
