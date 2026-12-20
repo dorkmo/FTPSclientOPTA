@@ -64,6 +64,11 @@ static const size_t FTPS_MAX_PEM_SIZE = 4096;
 // Bytes of a reply taken in per turn of a wait loop, so that the loop's time
 // limit is looked at even while a server keeps sending.
 static const size_t FTPS_REPLY_BYTES_PER_POLL = 512;
+// And the time that one turn may go on taking them in. A byte is not always
+// cheap: the TLS layer may have to work through a whole record, or through
+// records that it passes over by itself, before it has the next one. Counted
+// in bytes alone, a turn could then take 512 times as long as one such read.
+static const unsigned long FTPS_REPLY_POLL_BUDGET_MS = 10;
 
 // What the reply readers return besides a reply code (100 to 599).
 static const int FTPS_REPLY_PENDING = 0;    // ftpPollReply() only: no whole reply yet
@@ -339,8 +344,19 @@ void ftpReplyReaderInit(FtpsReplyReader &reader, char *buf, size_t bufLen) {
 // Returns the reply code once a whole reply is there (its last line is then
 // in the reader's buffer), FTPS_REPLY_PENDING while more has to come, and a
 // value below zero when no reply can come any more.
+//
+// It gives way with FTPS_REPLY_PENDING after FTPS_REPLY_BYTES_PER_POLL bytes
+// or FTPS_REPLY_POLL_BUDGET_MS, whichever comes first, also when more is
+// there: the caller's loop then looks at its clock, calls the progress hook
+// and comes back. So the longest that a caller is away from its clock is
+// that time and one read on top.
 int ftpPollReply(IFtpsTransport &transport, FtpsReplyReader &reader) {
+  unsigned long start = millis();
   for (size_t taken = 0; taken < FTPS_REPLY_BYTES_PER_POLL; ++taken) {
+    if (taken > 0 && millis() - start >= FTPS_REPLY_POLL_BUDGET_MS) {
+      return FTPS_REPLY_PENDING;
+    }
+
     uint8_t ch = 0;
     int readResult = transport.ctrlRead(&ch, 1);
     if (readResult == NSAPI_ERROR_WOULD_BLOCK) {
@@ -677,13 +693,16 @@ DataReadEnd readDataToEnd(IFtpsTransport &transport,
         return DataReadEnd::ControlLost;
       }
 
-      // A further 1xx mark is not the end of the transfer.
+      // A further 1xx mark is not the end of the transfer. Neither a mark
+      // nor the reply that ends it counts as data that moved: the time limit
+      // below is for bytes of the data connection, and a reply that started
+      // it anew would let a server that sends its reply and no data hold the
+      // call for almost twice as long.
       if (polled >= 200) {
         finalCode = polled;
         if (polled != 226 && polled != 250) {
           return DataReadEnd::ServerGaveUp;
         }
-        moved = true;
       }
     }
 

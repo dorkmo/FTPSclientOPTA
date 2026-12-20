@@ -194,11 +194,13 @@ setFtpsClientProgressHook(ftpsProgress);
 |---|---|
 | A reply to a command, the banner, the reply that ends a transfer | 15 s |
 | A TLS handshake (control or data connection) | 15 s |
-| A transfer that stands still (no byte written or read) | 15 s |
+| A transfer that stands still (no byte of the file written or read; a reply on the control connection does not count) | 15 s |
 | The reply that ends a transfer the library has given up | 5 s, then the session is closed |
 | Room in the send buffer for the TLS closing message after an upload | 3 s |
 
-A server cannot stretch these limits by keeping the library busy. Further `1xx` replies at the end of a transfer are passed over, but they buy no time and the hook is called for each. The TLS layer is handed at most one record's worth of input (18,437 bytes) per call, so records that it passes over by itself, such as warning alerts, cannot hold a call either; while such a stream lasts, the hook is called once for every 18 KB of it instead of every few milliseconds.
+The limit for a transfer is for standing still, not for its length: a transfer that goes on moving, however slowly, is not given up.
+
+A server cannot stretch these limits by keeping the library busy. Further `1xx` replies at the end of a transfer are passed over, but they buy no time and the hook is called for each. The TLS layer is handed at most one record's worth of input (18,437 bytes) per call, so records that it passes over by itself, such as warning alerts, cannot hold a call either. One look at the control connection takes in 512 bytes of a reply at most and starts no further read once 10 ms have passed, so a reply that is costly to read, one TLS record to a byte for example, cannot keep the library from its clock. While such a stream lasts, the hook is called once for every 18 KB of it instead of every few milliseconds.
 
 Three stretches are inside Mbed and outside the library's reach. Nothing of the sketch runs during them, the hook included:
 

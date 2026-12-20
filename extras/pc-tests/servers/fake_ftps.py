@@ -52,6 +52,11 @@
 #   alert-flood=S        accept AUTH TLS, then send TLS warning alerts for S seconds, one right
 #                        after the other, in place of the handshake (a TLS client passes over
 #                        such a record and goes on to the next)
+#   size-drip=S          answer SIZE with a reply of many lines that has no last line, for S
+#                        seconds, every byte of it in a TLS record of its own
+#   retr-reply-only=S    send no byte of a download: after S seconds only the 226, and leave the
+#                        data connection open until the client closes it
+#   quit-refused         answer QUIT with 500
 import os, socket, ssl, sys, time, threading, traceback
 
 BIND = os.environ.get("FTPS_BIND", "127.0.0.1")   # the address to listen on
@@ -278,6 +283,18 @@ class Session:
                 d = self.data_conn()
                 if d is None: continue
                 data = files[p]
+                if "retr-reply-only" in scn:
+                    time.sleep(float(scn["retr-reply-only"]))
+                    self.send("226 Transfer complete")
+                    d.settimeout(60)
+                    try:
+                        while d.recv(4096): pass
+                        log("data connection: closed by the client")
+                    except OSError as e:
+                        log("data connection: %r" % (e,))
+                    try: d.close()
+                    except OSError: pass
+                    continue
                 try:
                     if "retr-truncate" in scn or "retr-abort" in scn:
                         cut = int(scn.get("retr-truncate", scn.get("retr-abort")))
@@ -317,6 +334,18 @@ class Session:
                 if "size-slow" in scn and not ("size-slow-once" in scn and getattr(self, "size_done", False)):
                     self.size_done = True; time.sleep(float(scn["size-slow"]))
                 p = self.norm(arg)
+                if "size-drip" in scn:
+                    line = b"213-still counting\r\n"; sent = 0
+                    log("-> a reply without a last line, a TLS record for every byte, for %s s" % scn["size-drip"])
+                    end = time.time() + float(scn["size-drip"])
+                    try:
+                        while time.time() < end:
+                            for i in range(len(line)):
+                                self.c.send(line[i:i + 1])
+                            sent += len(line)
+                    finally:
+                        log("-> %d bytes sent" % sent)
+                    return
                 if "half-reply" in scn:
                     time.sleep(float(scn["half-reply"]))
                     log("-> half a reply, and no more"); self.c.sendall(b"213 1"); time.sleep(float(scn.get("hold", "60"))); return
@@ -349,6 +378,7 @@ class Session:
                 if self.rnfr in files: files[self.norm(arg)] = files.pop(self.rnfr); self.send("250 Renamed")
                 else: self.send("550 Rename failed.")
             elif cmd == "QUIT":
+                if "quit-refused" in scn: self.send("500 Not now."); continue
                 self.send("221 Bye")
                 try: self.c.unwrap()
                 except Exception: pass

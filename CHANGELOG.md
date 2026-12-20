@@ -32,7 +32,12 @@ Waits and the watchdog:
   record and takes the next one without returning. In the test a 25 second
   stream of alerts held `connect()` for 46 seconds. The TLS layer is now
   handed one record's worth of input (18,437 bytes) per call, so every call
-  comes back to the library and the time limits hold.
+  comes back to the library and the time limits hold. For the same reason one
+  look at the control connection now starts no further read once 10 ms have
+  passed, however many bytes of a reply are waiting: a byte can be costly to
+  read (a TLS record of its own, or records that are passed over in front of
+  it), and 512 of them in one look were that many times longer without a
+  progress pulse.
 
 Uploads and downloads:
 - After an upload whose last bytes filled the 1,072 byte TCP send buffer, the
@@ -46,7 +51,9 @@ Uploads and downloads:
   while the data is still on its way (pyftpdlib, Pure-FTPd). The Opta's Ethernet driver has five receive buffers
   for all connections; the unread reply kept some of them and frames of the
   data connection were dropped. The control connection is now read during
-  the data phase.
+  the data phase. The reply does not count as data: the 15 seconds in which
+  no byte of the file arrives run from the start of the download or from its
+  last byte, whenever the reply comes.
 - A download that filled the caller's buffer exactly was reported as too
   large. `bytesRead` was not reset to 0 on every failure.
 - A download that ended without the TLS closing message was accepted as
@@ -104,7 +111,7 @@ Error codes:
 
 ### Added
 - `extras/pc-tests`: the library's sources built on a Linux PC with Mbed TLS
-  2.25.0 and Mbed's TLS socket, a scripted FTPS server with faults, and 45
+  2.25.0 and Mbed's TLS socket, a scripted FTPS server with faults, and 49
   regression checks. A new workflow runs them for every push and pull
   request.
 

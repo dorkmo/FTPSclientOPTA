@@ -26,6 +26,7 @@ import concurrent.futures
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -47,6 +48,8 @@ _next_port = [int(os.environ.get("FTPS_REGRESS_PORT_BASE", "4300"))]
 
 def check(name, title):
     def wrap(fn):
+        # results are kept by name: a name used twice would show one result for two checks
+        assert name not in [c[0] for c in CHECKS], "two checks are called %s" % name
         CHECKS.append((name, title, fn))
         return fn
     return wrap
@@ -151,10 +154,15 @@ class Step:
         self.phase = m.group("phase")
         self.msg = m.group("msg")
         self.extra = dict(kv.split("=", 1) for kv in m.group("extra").split() if "=" in kv)
+        self.seen = False       # a check asked for this step (Run.step)
 
     def __repr__(self):
         return "%s => %s err=%s ms=%d maxgap=%d msg=%r" % (
             self.cmd, "ok" if self.ok else "FAIL", self.err, self.ms, self.maxgap, self.msg)
+
+
+# The driver runs of the check that a thread is on (checks run side by side, one to a thread).
+_mine = threading.local()
 
 
 class Run:
@@ -168,11 +176,40 @@ class Run:
                 self.steps.append(Step(m))
             elif line.startswith("end: "):
                 self.end = dict(kv.split("=", 1) for kv in line[5:].split())
+        if getattr(_mine, "runs", None) is not None:
+            _mine.runs.append(self)
 
     def step(self, prefix, nth=0):
         found = [s for s in self.steps if s.cmd.startswith(prefix)]
         expect(len(found) > nth, "no result line for %r in:\n%s" % (prefix, self.out))
+        found[nth].seen = True
         return found[nth]
+
+
+def overlooked(runs):
+    """The steps that failed and that the check did not ask for, each with its run."""
+    return [(s, r) for r in runs for s in r.steps if not s.ok and not s.seen]
+
+
+def run_check(fn):
+    """Runs one check. Failed tells why it did not pass.
+
+    A check that expects a step to fail asks for that step to see how it failed, and one that
+    expects none to fail reads the count in the driver's last line. So a failed step that the
+    check did not ask for is one it did not reckon with, and the check fails for it: a failure
+    that nobody looks at would otherwise pass.
+    """
+    outer = getattr(_mine, "runs", None)
+    _mine.runs = []
+    try:
+        fn()
+        missed = overlooked(_mine.runs)
+        if missed:
+            step, run = missed[0]
+            raise Failed("%d failed step%s that the check did not look at. The first: %r\nin:\n%s" % (
+                len(missed), "" if len(missed) == 1 else "s", step, run.out))
+    finally:
+        _mine.runs = outer
 
 
 def pinned_fingerprint():
@@ -357,6 +394,12 @@ def _f5():
         r = drive(f.port, "begin", "connect", "store", "a.bin", 1000, "sleep", 6000, "size", "nofile.bin")
         s = r.step("size")
         expect("425" not in s.msg, "SIZE was answered with the upload's late reply: %r" % s)
+        # What keeps the late reply from the next command: the upload waits 5 s for the reply
+        # that it is owed and then closes the session, and nothing is sent on a closed session.
+        u = r.step("store")
+        expect(not u.ok and u.err == "ConnectionFailed", "the upload should end with the session closed: %r" % u)
+        expect(u.maxgap < GAP_MS, "%d ms without a progress pulse" % u.maxgap)
+        expect(not s.ok and s.err == "ConnectionFailed", "SIZE should find the session closed: %r" % s)
 
 
 @check("F5b", "a reply that ends a failed transfer in time keeps the session, and is shown")
@@ -740,13 +783,100 @@ def _pause_up():
                 expect(int(r.end["kernel_full"]) > 0, "the kernel never held the writer up")
 
 
+@check("drip", "a reply that comes a byte to a TLS record, without end, is given up after 15 s, with pulses")
+def _drip():
+    # A look at the control connection takes in up to 512 bytes of a reply. That is no time at
+    # all when the bytes are there, but a byte can be dear: here every byte is a TLS record of
+    # its own, two reads, and a read costs 5 ms (see SLOW_READER_US), so 512 bytes are 5 s in
+    # which nobody looks at the clock or calls the progress hook. A server can make a byte much
+    # dearer than that with records that the TLS layer passes over. So a look also gives way
+    # after 10 ms.
+    with Fake("size-drip=25,seed=seed.bin:100") as f:
+        r = drive(f.port, "begin", "connect", "shim", "recv_cost_us", 5000, "size", "seed.bin", "alive")
+        s = r.step("size")
+        expect(not s.ok and s.err == "ConnectionFailed", "expected ConnectionFailed: %r" % s)
+        expect("No reply" in s.msg, "the message is %r" % s.msg)
+        expect(14000 <= s.ms <= 17000, "took %d ms" % s.ms)
+        expect(s.maxgap < GAP_MS, "%d ms without a progress pulse" % s.maxgap)
+        expect(not r.step("alive").ok, "the session should be closed")
+
+
+@check("quiet226", "the reply that ends a download does not give the download another 15 s")
+def _quiet226():
+    # The server sends no byte of the file, the 226 after 8 s, and leaves the data connection
+    # open. The 15 s are for bytes of the file: the reply is not one, so they end 15 s after
+    # the download began and not 15 s after the reply. The reply has been taken by then, so
+    # the session stays in step.
+    with Fake("retr-reply-only=8,seed=seed.bin:3000") as f:
+        r = drive(f.port, "begin", "connect", "retr", "seed.bin", 4000, "alive", "quit")
+        s = r.step("retr")
+        expect(not s.ok and s.err == "TransferFailed", "expected TransferFailed: %r" % s)
+        expect(s.extra["bytesRead"] == "0", "bytesRead is %s" % s.extra["bytesRead"])
+        expect(14000 <= s.ms <= 17500, "took %d ms" % s.ms)
+        expect(s.maxgap < GAP_MS, "%d ms without a progress pulse" % s.maxgap)
+        expect(r.step("alive").ok, "the session should be kept: %r" % r.step("alive"))
+        expect(r.step("quit").ok, "%r" % r.step("quit"))
+
+
+@check("quit", "a QUIT that the server refuses is a failed step, and the connection is closed all the same")
+def _quit():
+    # quit() returns nothing and tells of a refused QUIT through lastError() alone. The driver
+    # has to count that, or a run whose session did not end as asked ends with exit code 0.
+    with Fake("quit-refused") as f:
+        r = drive(f.port, "begin", "connect", "quit")
+        q = r.step("quit")
+        expect(not q.ok and q.err == "QuitFailed", "expected QuitFailed: %r" % q)
+        expect(r.end.get("failures") == "1", "the last line counts %s failed steps" % r.end.get("failures"))
+        expect(r.end.get("live") == "0", "a socket was left open: " + str(r.end))
+    with Fake() as f:
+        r = drive(f.port, "begin", "connect", "quit")
+        expect(r.step("quit").ok and r.step("quit").err == "None", "%r" % r.step("quit"))
+
+
+@check("build", "a compiler that fails stops the build, and no library is made of the rest")
+def _build():
+    # build.sh compiles Mbed TLS with several compilers side by side and keeps the library for
+    # every later build. Here Mbed TLS is two small sources. With the second one broken there
+    # must be no library afterwards: one made of the first source alone would be taken for the
+    # whole library by every later build.
+    def build(name, second):
+        work = os.path.join(ARGS.logs, "build-%s-%d" % (name, os.getpid()))
+        shutil.rmtree(work, ignore_errors=True)
+        source = os.path.join(work, "mbed-os", "connectivity", "mbedtls", "source")
+        os.makedirs(source)
+        with open(os.path.join(source, "first.c"), "w") as f:
+            f.write("int first(void) { return 1; }\n")
+        with open(os.path.join(source, "second.c"), "w") as f:
+            f.write(second)
+        p = subprocess.run(["bash", os.path.join(HERE, "build.sh"), work],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        return work, os.path.join(work, "build", "libmbedtls.a"), p.returncode, p.stdout.decode("utf-8", "replace")
+
+    # The rest of the build fails in both runs: this tree has nothing but the two sources.
+    work, lib, code, out = build("whole", "int second(void) { return 2; }\n")
+    expect(os.path.exists(lib), "two sources that compile gave no library:\n" + out)
+    members = subprocess.run(["ar", "t", lib], stdout=subprocess.PIPE).stdout.decode().split()
+    expect(sorted(members) == ["first.o", "second.o"], "the library holds %s" % members)
+    shutil.rmtree(work, ignore_errors=True)
+
+    work, lib, code, out = build("broken", "#error this source does not compile\n")
+    expect("this source does not compile" in out, "the broken source was not compiled:\n" + out)
+    expect(code != 0, "the build ended with exit code 0 after a compiler failed:\n" + out)
+    expect(not os.path.exists(lib), "a library was made without the source that failed:\n" + out)
+    shutil.rmtree(work, ignore_errors=True)
+
+
 # A stand-in for the driver that prints a good run and then goes wrong in the way named last.
 BAD_DRIVER = r'''
 import os, signal, sys, time
-print('alive                        => ok   err=None nsapi=0 ms=1 pulses=1 maxgap_ms=0 live=0 objs=0 '
-      'phase=idle msg=""')
-print("end: failures=0 live=0", flush=True)
 how = sys.argv[-1]
+line = '%-28s => %-4s err=%s nsapi=0 ms=1 pulses=1 maxgap_ms=0 live=0 objs=0 phase=idle msg=""'
+print(line % ("alive", "ok", "None"))
+if how == "failstep":       # an honest run in which a step failed
+    print(line % ("size a.bin", "FAIL", "TransferFailed"))
+    print("end: failures=1 live=0", flush=True)
+    sys.exit(1)
+print("end: failures=0 live=0", flush=True)
 if how == "hang":
     time.sleep(600)
 elif how == "crash":
@@ -779,6 +909,22 @@ def _tools():
     refused("2", "ends with exit code 2", "ended abnormally")
     # 1 says "a command failed", and the last line counted none
     refused("1", "ends with exit code 1", "does not fit")
+
+    # A failed step that a check does not ask for fails that check, and one it asks for does not.
+    def careless():
+        drive(1, "failstep", program=bad)
+
+    def careful():
+        r = drive(1, "failstep", program=bad)
+        expect(not r.step("size").ok, "the stand-in driver's failed step was not read: " + r.out)
+
+    try:
+        run_check(careless)
+    except Failed as e:
+        expect("did not look at" in str(e), "a check that overlooked a failed step was refused, but not for that: %s" % e)
+    else:
+        raise Failed("a check passed with a failed step that it did not look at")
+    run_check(careful)
 
     # "hangup=soon" is a fault in the script: the server stops at the first command after the
     # login, and the driver sees a closed connection, which is what a check like F6 asks for.
@@ -835,7 +981,7 @@ def main():
         name, title, fn = c
         t0 = time.time()
         try:
-            fn()
+            run_check(fn)
             return name, title, None, time.time() - t0
         except Failed as e:
             return name, title, str(e), time.time() - t0

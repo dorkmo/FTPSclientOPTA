@@ -249,7 +249,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%.*s\n", (int)n, &buf[0]);
       }
       if (buf[cap] != 0x55) {
+        // the call wrote past the buffer it was given: a failed step, whatever it returned
         extra += " OVERRUN";
+        ok = false;
       }
     } else if (c == "dele" && i + 1 < argc) {
       shown += std::string(" ") + argv[i + 1];
@@ -283,7 +285,9 @@ int main(int argc, char **argv) {
       snprintf(tmp, sizeof(tmp), " bytesRead=%lu sum=%08x", (unsigned long)n, (n <= cap) ? fnv(&buf[0], n) : 0u);
       extra = tmp;
       if (buf[cap] != 0x55) {
+        // the call wrote past the buffer it was given: a failed step, whatever it returned
         extra += " OVERRUN";
+        ok = false;
       }
     } else if (c == "alive") {
       ok = client.isControlAlive(err, sizeof(err));
@@ -293,7 +297,10 @@ int main(int argc, char **argv) {
       client.setReconnectBetweenStores(atoi(argv[++i]) != 0);
       continue;
     } else if (c == "quit") {
+      // quit() returns nothing. A QUIT that the server refused or did not
+      // answer is told through lastError() alone, and is a failed step here.
       client.quit();
+      ok = (client.lastError() != FtpsError::QuitFailed);
     } else {
       fprintf(stderr, "unknown command or missing argument: %s\n", c.c_str());
       return 2;
