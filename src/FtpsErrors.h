@@ -36,8 +36,23 @@ enum class FtpsError {
 // Kept here so application retry policy can avoid magic numbers.
 static constexpr int kFtpsNsapiNoSocket = -3005;
 
-/// Returns true when the control/session state is no longer usable and
-/// callers should abandon the current FTPS batch/session.
+/// Says what to do after a call that returned false. Pass lastError().
+///
+/// false: the session is open and in step. The next command gets its own
+///        reply.
+/// true:  call connect() or reconnect() before the next command. The library
+///        closed the session during the call, or no session was open.
+///
+/// It is a rule for a call that failed, not a test for an open session:
+///  - A call that is refused for its arguments before it does anything
+///    (connect() for its configuration, discoverFingerprint() for a missing
+///    host, port or output buffer, begin() without a network) reports a code
+///    of this list and changes nothing, so a session that was open before
+///    the call is still open after it. Treating that session as closed is
+///    safe: connect() and reconnect() end it before they start the new one.
+///  - quit() returns nothing and always ends the session. When it sent a
+///    QUIT, lastError() is None or QuitFailed after it, and neither is in
+///    this list.
 inline bool ftpsIsSessionDead(FtpsError err) {
   switch (err) {
     case FtpsError::ConnectionFailed:

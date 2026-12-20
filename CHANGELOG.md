@@ -114,6 +114,11 @@ Error codes:
   2.25.0 and Mbed's TLS socket, a scripted FTPS server with faults, and 49
   regression checks. A new workflow runs them for every push and pull
   request.
+- README, "What a failed call leaves behind": what `lastError()` and
+  `ftpsIsSessionDead()` tell of the session after a failed call, and the two
+  cases in which the helper is not a test for an open session (a call that
+  is refused for its arguments leaves an open session open; `quit()` always
+  ends it). The PC tests hold every failed step to it.
 
 ### Removed
 - The copy of the control connection's TLS session that was kept for the data

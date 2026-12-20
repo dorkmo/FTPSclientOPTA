@@ -55,6 +55,14 @@ public:
   bool begin(NetworkInterface *network, char *error, size_t errorSize);
 
   /// Connect to the FTPS server described by config.
+  ///
+  /// The configuration is checked first. One that is refused changes
+  /// nothing: a session that is open stays open, and the stored
+  /// configuration stays. lastError() is then ConnectionFailed, LoginRejected
+  /// or CertValidationFailed, the codes of a connect() that failed on the
+  /// way, so ftpsIsSessionDead() answers true for it all the same. With a
+  /// configuration that is good the session that is open is ended first, and
+  /// when the call then fails no session is open.
   bool connect(const FtpsServerConfig &config, char *error, size_t errorSize);
 
   /// Register an optional trace callback for diagnostic phase updates.
@@ -99,10 +107,21 @@ public:
                 size_t &bytesRead, char *error, size_t errorSize);
 
   /// Diagnostic: Test if control connection is still alive (sends NOOP).
-  /// Returns true if control channel responds, false if dead.
+  /// Returns true when the server answers 200. false with ConnectionFailed:
+  /// no session is open, or the NOOP was not answered (the connection is
+  /// lost, the server said 421, or 15 s passed without a reply) and the
+  /// session has been closed. false with TransferFailed: the server refused
+  /// the NOOP, and the session stays open.
   bool isControlAlive(char *error, size_t errorSize);
 
-  /// Send QUIT and close all sockets.
+  /// Send QUIT when a session is open, and close all sockets in any case:
+  /// no session is open afterwards, whatever the server answered.
+  ///
+  /// lastError() then tells how the QUIT went: None for a 221, QuitFailed
+  /// for any other reply or none. With no session open nothing is sent and
+  /// lastError() is not changed (before begin() it is set to None).
+  /// ftpsIsSessionDead() is not a question for after quit(): it answers
+  /// false for None and for QuitFailed, and the session is closed.
   void quit();
 
   /// Probe an FTPS server just far enough (TCP + banner + AUTH TLS +
@@ -111,6 +130,11 @@ public:
   /// intentionally skipped so this works before the operator has trusted
   /// anything. Use the returned 64-hex-char string to populate the
   /// `fingerprint` field of a subsequent verified FtpsServerConfig.
+  ///
+  /// A session that is open is ended by this call, also when it succeeds:
+  /// call connect() afterwards. Only a call that is refused for its
+  /// arguments (no host, port 0, an output buffer of less than 65 bytes)
+  /// leaves the session as it was.
   ///
   /// Requires begin() to have been called first. `tlsServerName` is
   /// optional — if null/empty, falls back to `host`. On success, writes
@@ -136,7 +160,10 @@ public:
   /// existing single-session behavior). Reset by connect().
   void setReconnectBetweenStores(bool enabled);
 
-  /// Return the error code from the last failed operation.
+  /// Return the error code of the last call that sets one. Every call that
+  /// returns bool does (None when it succeeded), and quit() does when it
+  /// sent a QUIT. After a call that returned false, ftpsIsSessionDead()
+  /// tells from this code whether to go on with the session (FtpsErrors.h).
   FtpsError lastError() const;
 
   /// Return the most recent NSAPI socket-layer error code (e.g. -3005

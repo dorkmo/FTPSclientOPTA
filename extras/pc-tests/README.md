@@ -81,8 +81,10 @@ The same job runs on GitHub for every push and pull request
 ## The parts
 
 - `src/ftpscli.cpp` is the driver. It takes a list of commands and prints one
-  line for each with the result, the error code, the time taken, the number of
-  progress pulses and the longest stretch without one:
+  line for each with the result, the error code, what `ftpsIsSessionDead()`
+  makes of that code (`dead=`), the time taken, the number of progress pulses,
+  the longest stretch without one and the sockets that are open after the
+  command (`live=`):
 
   ```sh
   work/build/ftpscli-lib --host 127.0.0.1 --port 2121 --user ftptest --pass secret \
@@ -124,6 +126,17 @@ The same job runs on GitHub for every push and pull request
   a failed step that nobody looked at is one that the check did not reckon
   with.
 
+  And every failed step of every check is held to what the library's README
+  says of its error code ("What a failed call leaves behind"), because a
+  sketch decides by that code whether to go on with the session. With a code
+  for which `ftpsIsSessionDead()` answers false, one socket is open after the
+  step: the control connection. With a code for which it answers true, none
+  is. The README's exception is a call that is refused for its arguments
+  while a session is open, which leaves that session open under a code that
+  says closed; a check that expects such a refusal asks for the step with
+  `r.step(..., session_kept=True)`, as `F12` does. After `quit` no socket is
+  open, whether the step failed or not.
+
   The check `tools` holds the runner to all of this with a stand-in driver
   that goes wrong in each of these ways.
 
@@ -151,6 +164,8 @@ def _late_reply():
 
 Ask for every step that the check expects to fail, as `r.step("store")` does
 above: a step that failed without the check asking for it fails the check.
+So does a failed step whose error code does not fit the session it left
+behind (see above); nothing has to be written for that.
 
 A new check has to fail on the code it is for. Build the library as it was
 before the fix beside the current one (`FTPS_LIB_TAG`, above) and run the

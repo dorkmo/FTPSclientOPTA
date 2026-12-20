@@ -20,6 +20,11 @@ had printed by then: the driver did not end in time, or ended in another way
 than by returning 0 or 1 (a crash, a command it does not know), or the scripted
 server ended by itself. Otherwise a run that hangs or crashes after its last
 result line would pass every check that only reads the lines before it.
+
+Two rules hold for every failed step of every check (run_check): the check
+asked for the step, and the step's error code fits the session it left behind,
+as the library's README promises it (out_of_keeping). The second one also
+holds every quit to leaving no socket open.
 """
 import argparse
 import concurrent.futures
@@ -136,7 +141,7 @@ class Fake:
 
 
 LINE = re.compile(
-    r"^(?P<cmd>.*?)\s+=> (?P<res>ok|FAIL)\s+err=(?P<err>\S+) nsapi=(?P<nsapi>-?\d+) ms=(?P<ms>\d+) "
+    r"^(?P<cmd>.*?)\s+=> (?P<res>ok|FAIL)\s+err=(?P<err>\S+) dead=(?P<dead>[01]) nsapi=(?P<nsapi>-?\d+) ms=(?P<ms>\d+) "
     r"pulses=(?P<pulses>\d+) maxgap_ms=(?P<maxgap>\d+) live=(?P<live>\d+) objs=(?P<objs>\d+) "
     r"phase=(?P<phase>\S+)(?P<extra>.*?) msg=\"(?P<msg>.*)\"$")
 
@@ -146,6 +151,7 @@ class Step:
         self.cmd = m.group("cmd")
         self.ok = m.group("res") == "ok"
         self.err = m.group("err")
+        self.dead = m.group("dead") == "1"     # what ftpsIsSessionDead() makes of the code
         self.nsapi = int(m.group("nsapi"))
         self.ms = int(m.group("ms"))
         self.pulses = int(m.group("pulses"))
@@ -155,10 +161,12 @@ class Step:
         self.msg = m.group("msg")
         self.extra = dict(kv.split("=", 1) for kv in m.group("extra").split() if "=" in kv)
         self.seen = False       # a check asked for this step (Run.step)
+        self.kept = False       # ... and said that it leaves the open session open (session_kept)
 
     def __repr__(self):
-        return "%s => %s err=%s ms=%d maxgap=%d msg=%r" % (
-            self.cmd, "ok" if self.ok else "FAIL", self.err, self.ms, self.maxgap, self.msg)
+        return "%s => %s err=%s dead=%d live=%d ms=%d maxgap=%d msg=%r" % (
+            self.cmd, "ok" if self.ok else "FAIL", self.err, self.dead, self.live, self.ms, self.maxgap,
+            self.msg)
 
 
 # The driver runs of the check that a thread is on (checks run side by side, one to a thread).
@@ -179,16 +187,59 @@ class Run:
         if getattr(_mine, "runs", None) is not None:
             _mine.runs.append(self)
 
-    def step(self, prefix, nth=0):
+    def step(self, prefix, nth=0, session_kept=False):
+        """The nth step whose command begins with prefix.
+
+        session_kept=True is for a call that the check expects to be refused for its arguments
+        while a session is open: its code says "closed" and the session stays (out_of_keeping).
+        """
         found = [s for s in self.steps if s.cmd.startswith(prefix)]
         expect(len(found) > nth, "no result line for %r in:\n%s" % (prefix, self.out))
         found[nth].seen = True
+        if session_kept:
+            expect(not found[nth].ok and found[nth].dead,
+                   "expected a refusal with a code that ftpsIsSessionDead() takes for a closed session: %r"
+                   % found[nth])
+            found[nth].kept = True
         return found[nth]
 
 
 def overlooked(runs):
     """The steps that failed and that the check did not ask for, each with its run."""
     return [(s, r) for r in runs for s in r.steps if not s.ok and not s.seen]
+
+
+def out_of_keeping(runs):
+    """The steps whose error code does not fit the sockets they left open: (step, run, sockets).
+
+    What the code of a failed call tells of the session is a promise of the library's README
+    ("What a failed call leaves behind"), and a sketch decides by it whether to go on with the
+    session. The driver prints both sides for every step: dead= is what ftpsIsSessionDead()
+    makes of the code, live= the number of sockets that are open after the step.
+    For a step that failed:
+      - A code for which the helper answers false: the session is open and the data connection
+        is closed, so one socket is open.
+      - A code for which it answers true: the library closed the session, or there was none, so
+        no socket is open. The README's exception is a call that is refused for its arguments
+        while a session is open: that session stays. A check that expects such a refusal asks
+        for the step with session_kept=True.
+    And for quit(), whether the step failed or not: no socket is open after it, whatever the
+    code (QuitFailed is one for which the helper answers false).
+    """
+    wrong = []
+    for run in runs:
+        for s in run.steps:
+            if s.cmd.split()[:1] == ["quit"]:
+                sockets = 0
+            elif s.ok:
+                continue
+            elif s.dead and not s.kept:
+                sockets = 0
+            else:
+                sockets = 1
+            if s.live != sockets:
+                wrong.append((s, run, sockets))
+    return wrong
 
 
 def run_check(fn):
@@ -198,6 +249,8 @@ def run_check(fn):
     expects none to fail reads the count in the driver's last line. So a failed step that the
     check did not ask for is one it did not reckon with, and the check fails for it: a failure
     that nobody looks at would otherwise pass.
+
+    Every failed step is also held to what its error code says of the session (out_of_keeping).
     """
     outer = getattr(_mine, "runs", None)
     _mine.runs = []
@@ -208,6 +261,13 @@ def run_check(fn):
             step, run = missed[0]
             raise Failed("%d failed step%s that the check did not look at. The first: %r\nin:\n%s" % (
                 len(missed), "" if len(missed) == 1 else "s", step, run.out))
+        wrong = out_of_keeping(_mine.runs)
+        if wrong:
+            step, run, sockets = wrong[0]
+            raise Failed("the error code of a step does not fit the session it left behind: "
+                         "%d socket%s open where the step and its code stand for %d (README, \"What a "
+                         "failed call leaves behind\"): %r\nin:\n%s" % (
+                             step.live, " is" if step.live == 1 else "s are", sockets, step, run.out))
     finally:
         _mine.runs = outer
 
@@ -310,6 +370,16 @@ def _discover():
         want = pinned_fingerprint()
         expect(r.step("discover").ok and r.step("discover").extra.get("fp") == want, "wrong fingerprint:\n" + r.out)
         expect(r.end.get("failures") == "0", "a step failed after discovery:\n" + r.out)
+    # It ends a session that is open, also when it succeeds (README): the command after it finds
+    # none, and a new connect() works.
+    with Fake() as f:
+        r = drive(f.port, "begin", "connect", "discover", "alive", "connect", "alive", "quit")
+        d = r.step("discover")
+        expect(d.ok and d.live == 0, "discoverFingerprint() should have ended the open session: %r" % d)
+        a = r.step("alive")
+        expect(not a.ok and a.err == "ConnectionFailed", "the command after it should find no session: %r" % a)
+        expect(r.step("alive", 1).ok, "the session of a new connect() should work: %r" % r.step("alive", 1))
+        expect(r.step("quit").ok, "%r" % r.step("quit"))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -557,15 +627,29 @@ def _f11b():
         expect(r.step("alive").ok, "the session should still work")
 
 
-@check("F12", "a connect() that is refused for its arguments leaves the open session as it was")
+@check("F12", "a call that is refused for its arguments leaves the open session as it was")
 def _f12():
     with Fake() as f:
         good = pinned_fingerprint()
         r = drive(f.port, "begin", "connect", "fp", "not-a-fingerprint", "connect", "store", "a.bin", 2000,
                   "retr", "a.bin", 2000, "quit", fp=good)
-        expect(not r.step("connect", 1).ok, "the second connect() should have been refused")
+        # The refusal comes with a code that otherwise stands for a closed session, so
+        # ftpsIsSessionDead() answers true for it, and the session it left alone is open all the
+        # same: the README's one exception (session_kept, see out_of_keeping).
+        s = r.step("connect", 1, session_kept=True)
+        expect(s.err == "CertValidationFailed", "the second connect() should have been refused for its fingerprint: %r" % s)
         expect(r.step("store").ok, "the upload on the first session failed: %r" % r.step("store"))
         expect(r.step("retr").ok, "the download on the first session failed: %r" % r.step("retr"))
+    # The same for a discoverFingerprint() without a port and a begin() without a network.
+    with Fake() as f:
+        r = drive(f.port, "begin", "connect", "store", "a.bin", 2000, "port", 0, "discover", "nonet",
+                  "retr", "a.bin", 2000, "quit")
+        d = r.step("discover", session_kept=True)
+        expect(d.err == "ConnectionFailed", "discoverFingerprint() without a port should have been refused: %r" % d)
+        b = r.step("nonet", session_kept=True)
+        expect(b.err == "NetworkNotInitialized", "begin() without a network should have been refused: %r" % b)
+        expect(r.step("retr").ok, "the download on the first session failed: %r" % r.step("retr"))
+        expect(r.step("quit").ok, "%r" % r.step("quit"))
 
 
 @check("F13", "a host name is not taken for an IP address, and an address is not sent as SNI")
@@ -823,10 +907,18 @@ def _quit():
     # quit() returns nothing and tells of a refused QUIT through lastError() alone. The driver
     # has to count that, or a run whose session did not end as asked ends with exit code 0.
     with Fake("quit-refused") as f:
-        r = drive(f.port, "begin", "connect", "quit")
+        r = drive(f.port, "begin", "connect", "quit", "size", "a.bin")
         q = r.step("quit")
         expect(not q.ok and q.err == "QuitFailed", "expected QuitFailed: %r" % q)
-        expect(r.end.get("failures") == "1", "the last line counts %s failed steps" % r.end.get("failures"))
+        # QuitFailed is not a code that ftpsIsSessionDead() takes for a closed session, and the
+        # session is closed all the same (README): the next command finds none, and the server
+        # does not hear of it.
+        expect(not q.dead and q.live == 0, "after quit() the session should be closed under a code "
+               "that ftpsIsSessionDead() does not know: %r" % q)
+        n = r.step("size")
+        expect(not n.ok and n.err == "ConnectionFailed", "a command after quit() should find no session: %r" % n)
+        expect("<- SIZE" not in f.text(), "a command after quit() was sent to the server")
+        expect(r.end.get("failures") == "2", "the last line counts %s failed steps" % r.end.get("failures"))
         expect(r.end.get("live") == "0", "a socket was left open: " + str(r.end))
     with Fake() as f:
         r = drive(f.port, "begin", "connect", "quit")
@@ -870,13 +962,24 @@ def _build():
 BAD_DRIVER = r'''
 import os, signal, sys, time
 how = sys.argv[-1]
-line = '%-28s => %-4s err=%s nsapi=0 ms=1 pulses=1 maxgap_ms=0 live=0 objs=0 phase=idle msg=""'
-print(line % ("alive", "ok", "None"))
-if how == "failstep":       # an honest run in which a step failed
-    print(line % ("size a.bin", "FAIL", "TransferFailed"))
-    print("end: failures=1 live=0", flush=True)
+line = '%-28s => %-4s err=%s dead=%d nsapi=0 ms=1 pulses=1 maxgap_ms=0 live=%d objs=0 phase=idle msg=""'
+print(line % ("alive", "ok", "None", 0, 1))
+# a run in which a step failed: the step, its code, what ftpsIsSessionDead() makes of the code,
+# and the sockets that are open after it
+failed = {
+    "failstep": ("size a.bin", "SizeQueryFailed", 0, 1),     # an honest one: the session goes on
+    "adrift": ("size a.bin", "SizeQueryFailed", 0, 0),       # the code says open, and nothing is
+    "lingering": ("size a.bin", "ConnectionFailed", 1, 1),   # the code says closed, and a socket is open
+    "quitopen": ("quit", "QuitFailed", 0, 1),                # a quit() that left a socket open
+}
+if how in failed:
+    cmd, err, dead, live = failed[how]
+    print(line % (cmd, "FAIL", err, dead, live))
+    print("end: failures=1 live=%d" % live, flush=True)
     sys.exit(1)
-print("end: failures=0 live=0", flush=True)
+if how == "quitopen-ok":    # the same after a QUIT that the server took
+    print(line % ("quit", "ok", "None", 0, 1))
+print("end: failures=0 live=1", flush=True)
 if how == "hang":
     time.sleep(600)
 elif how == "crash":
@@ -925,6 +1028,38 @@ def _tools():
     else:
         raise Failed("a check passed with a failed step that it did not look at")
     run_check(careful)
+
+    # A failed step whose error code does not fit the session it left behind fails the check,
+    # also one that looked at the step. The one case that may differ is a call that the check
+    # expects to be refused for its arguments while a session is open (session_kept).
+    def looks_at(how, word, **kw):
+        def fn():
+            r = drive(1, how, program=bad)
+            expect(not r.step(word, **kw).ok, "the stand-in driver's failed step was not read: " + r.out)
+        return fn
+
+    for how, word, what in (("adrift", "size", "a code that says open, and no socket open"),
+                            ("lingering", "size", "a code that says closed, and a socket open"),
+                            ("quitopen", "quit", "a socket open after a quit() that failed")):
+        try:
+            run_check(looks_at(how, word))
+        except Failed as e:
+            expect("does not fit" in str(e), "a step with %s was refused, but not for that: %s" % (what, e))
+        else:
+            raise Failed("a check passed with a failed step that left %s" % what)
+    try:
+        run_check(lambda: drive(1, "quitopen-ok", program=bad))
+    except Failed as e:
+        expect("does not fit" in str(e), "a socket open after a quit() that worked was refused, but not for that: %s" % e)
+    else:
+        raise Failed("a check passed with a socket open after a quit() that worked")
+    run_check(looks_at("lingering", "size", session_kept=True))
+    try:
+        run_check(looks_at("failstep", "size", session_kept=True))
+    except Failed as e:
+        expect("expected a refusal" in str(e), "session_kept for a code that says open was refused, but not for that: %s" % e)
+    else:
+        raise Failed("a check passed that expected a session kept under a code that says open")
 
     # "hangup=soon" is a fault in the script: the server stops at the first command after the
     # login, and the driver sees a closed connection, which is what a check like F6 asks for.

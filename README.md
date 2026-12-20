@@ -153,14 +153,21 @@ These helpers standardize error classification across projects while keeping ret
 
 ### What a failed call leaves behind
 
-A call that returns `false` leaves the session in one of two states, and `lastError()` says which:
+A call that returns `false` leaves the session in one of two states, and `lastError()` says which (with the one exception named below):
 
 - **The session is closed.** The control connection was lost, the server said `421`, a reply did not come in time, or a data connection showed a certificate that is not trusted. `lastError()` is then one of the codes for which `ftpsIsSessionDead()` answers true (most often `ConnectionFailed`). Call `connect()` or `reconnect()` before the next command.
-- **The session is open and in step.** Every other code: the server refused a command, a transfer failed and the server said so, an argument was not accepted. The next command gets its own reply.
+- **The session is open and in step.** Every other code: the server refused a command, a transfer failed and the server said so, a path was not accepted. The next command gets its own reply.
 
 A transfer that fails after the server accepted `STOR`, `RETR`, `LIST` or `MLSD` is still owed a reply by the server. The library waits up to 5 seconds for it and puts it into the error text (`... Server reply: 425 ...`). If it does not come, the session is closed, because a reply that arrived later would be taken for the answer to the next command.
 
 Arguments are checked before anything is sent. A path with a line break or another control character, or one too long for a command line (more than 186 characters), fails the call and leaves the session as it is. A `connect()` that is refused for its configuration leaves an open session and the stored configuration untouched.
+
+`ftpsIsSessionDead(lastError())` is a rule for what to do after a call that returned `false`. When it answers false after such a call, the session is open and in step, whichever call it was. It is not a test of whether a session is open, in two respects:
+
+- **The exception: a call that is refused before it does anything.** A `connect()` that is refused for its configuration, a `discoverFingerprint()` that is refused for its arguments and a `begin()` without a network change nothing, so a session that was open before the call is still open and in step. They report it with codes for which the helper answers true: `ConnectionFailed`, `LoginRejected` or `CertValidationFailed`, as a `connect()` that failed on the way does, and `NetworkNotInitialized` from `begin()`. The helper errs on the careful side here, and acting on its answer is safe: `connect()` and `reconnect()` end the open session before they start the new one. A sketch that gives up instead calls `quit()`.
+- **`quit()`.** It returns nothing and always ends the session, whatever the server answered. `lastError()` then tells only how the `QUIT` went: `None`, or `QuitFailed` when the answer was not `221` (with no session open, nothing is sent). The helper answers false for both, so it is not a question for after `quit()`.
+
+A `discoverFingerprint()` that is not refused for its arguments ends the session that was open, also when it succeeds.
 
 A failed `retrieve()` or `list()` always reports `bytesRead` as 0. A download that fills the buffer exactly succeeds; one that is larger fails.
 

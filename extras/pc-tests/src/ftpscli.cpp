@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 // Test driver for FTPSclientOPTA on a PC (see ../README.md). Runs a list of commands
 // against one server and prints one line per command with the library's
-// answer, error code, socket-layer code, time taken, progress pulses seen
-// and the longest stretch without one, and the sockets left open.
+// answer, error code, what ftpsIsSessionDead() makes of that code,
+// socket-layer code, time taken, progress pulses seen and the longest
+// stretch without one, and the sockets left open.
 //
 //   ftpscli [--host H] [--port N] [--user U] [--pass P] [--fp HEX | --pem FILE]
 //           [--sni NAME] [--trace] COMMAND...
 //
 // Commands, run in the order given:
 //   begin | connect | discover | alive | reconnect | quit
+//   nonet                     begin() without a network (it is refused)
 //   mkd DIR | rmd DIR | dele PATH | size PATH | rename FROM TO
 //   store PATH BYTES          upload BYTES bytes of a fixed pattern
 //   retr PATH BUFFER          download into a buffer of BUFFER bytes
@@ -200,6 +202,9 @@ int main(int argc, char **argv) {
     } else if (c == "begin") {
       ok = client.begin(NetworkInterface::get_default_instance(), err, sizeof(err));
       begun = ok;
+    } else if (c == "nonet") {
+      // refused for its argument: the client stays as it was, a session included
+      ok = client.begin(nullptr, err, sizeof(err));
     } else if (c == "connect") {
       if (!begun) {
         client.begin(NetworkInterface::get_default_instance(), err, sizeof(err));
@@ -320,8 +325,12 @@ int main(int argc, char **argv) {
           shown[k] = '?';
         }
       }
-      printf("%-28s => %s err=%s nsapi=%d ms=%lld pulses=%d maxgap_ms=%lld live=%d objs=%d phase=%s%s msg=\"%s\"\n",
-             shown.c_str(), ok ? "ok  " : "FAIL", errName(client.lastError()), client.lastNsapiError(),
+      // dead= is what ftpsIsSessionDead() makes of the code, live= the sockets
+      // that are open after the step: the runner holds the two against each
+      // other for every step that failed (regress.py, out_of_keeping()).
+      printf("%-28s => %s err=%s dead=%d nsapi=%d ms=%lld pulses=%d maxgap_ms=%lld live=%d objs=%d phase=%s%s msg=\"%s\"\n",
+             shown.c_str(), ok ? "ok  " : "FAIL", errName(client.lastError()),
+             ftpsIsSessionDead(client.lastError()) ? 1 : 0, client.lastNsapiError(),
              (t1 - t0) / 1000, g_pulses, g_max_gap_us / 1000, g_shim_stats.sockets_live,
              g_shim_stats.objects_live, client.lastPhase(), extra.c_str(), err);
     }
