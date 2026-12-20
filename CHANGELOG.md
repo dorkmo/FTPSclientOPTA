@@ -4,9 +4,128 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+These were found and tested on a PC: the library's sources with Mbed TLS and
+Mbed's TLS socket as in the Opta's core, a stand-in TCP socket and, for the
+two items about buffers, the Opta's LWIP stack with its settings. None of
+them has been confirmed on a board yet.
+
+Waits and the watchdog:
+- A data connection that the server accepted and then never answered held
+  `store()`, `retrieve()` and `list()` for 31 seconds with no progress pulse
+  (15 s TLS handshake, 1 s close, 15 s reply). The handshake now runs in
+  short steps with one 15 s limit and a pulse on every step, and so does every
+  other wait in the library.
+- The time limit of a reply was only looked at between one-byte reads that
+  each waited up to 15 seconds, so a server that sent half a reply held the
+  caller for up to 30 seconds. A reply now has one limit.
+- The reply that ends an upload was given 5 seconds. A server that needed
+  longer to write the file out had its upload reported as failed and the
+  session closed. It now gets 15 seconds like every other reply.
+- A server that closed the control connection was not noticed: the next
+  command waited its full 15 seconds. A `421` was reported as the failure of
+  the command at hand and the session was kept. Both now end the call at
+  once with `ConnectionFailed`, close the session, and say which it was.
+- A peer that sent TLS warning alerts one right after the other held a call
+  for as long as it kept on, with no progress pulse, and it could do so
+  before its certificate had been looked at: Mbed TLS passes over such a
+  record and takes the next one without returning. In the test a 25 second
+  stream of alerts held `connect()` for 46 seconds. The TLS layer is now
+  handed one record's worth of input (18,437 bytes) per call, so every call
+  comes back to the library and the time limits hold. For the same reason one
+  look at the control connection now starts no further read once 10 ms have
+  passed, however many bytes of a reply are waiting: a byte can be costly to
+  read (a TLS record of its own, or records that are passed over in front of
+  it), and 512 of them in one look were that many times longer without a
+  progress pulse.
+
+Uploads and downloads:
+- After an upload whose last bytes filled the 1,072 byte TCP send buffer, the
+  TLS closing message (close_notify) was tried once, found no room and was
+  dropped. vsftpd answered such an upload with `426`; pyftpdlib never
+  answered and kept an empty file. The message now waits up to 3 seconds for
+  room. The affected sizes were those with a remainder of roughly 1,013 to
+  1,051 bytes after division by 1,072.
+- Downloads of more than about 2 KB could stall (6 to 27 seconds in the
+  tests) or fail after 21 to 68 seconds on servers that send the `226` reply
+  while the data is still on its way (pyftpdlib, Pure-FTPd). The Opta's Ethernet driver has five receive buffers
+  for all connections; the unread reply kept some of them and frames of the
+  data connection were dropped. The control connection is now read during
+  the data phase. The reply does not count as data: the 15 seconds in which
+  no byte of the file arrives run from the start of the download or from its
+  last byte, whenever the reply comes.
+- A download that filled the caller's buffer exactly was reported as too
+  large. `bytesRead` was not reset to 0 on every failure.
+- A download that ended without the TLS closing message was accepted as
+  complete even when it was cut short. Its size is now compared with the
+  server's `SIZE` answer.
+- A transfer that failed after the server had accepted its command left the
+  server's reply unread, and the next command took it for its own answer.
+  The reply is now waited for (5 s) and shown in the error text; when it does
+  not come, the session is closed.
+
+Arguments and replies:
+- A second `connect()` with a configuration that was refused wiped the stored
+  fingerprint of the open session first. The configuration is now checked
+  completely before anything is closed or changed.
+- The check for an IP address as host was inverted. A host name was treated
+  as an address: no SNI was sent for it, and with a root CA it was refused
+  unless `tlsServerName` was set. An IP address was sent as SNI.
+- `mkd()` of a folder that exists failed on servers that answer `550`
+  without saying why (vsftpd). The folder is now looked for with `CWD`.
+- A path too long for the command buffer closed the session; a path with a
+  line break sent a second command to the server. Both are refused before
+  anything is sent.
+- A `PASV` reply without brackets was not understood.
+- A second `1xx` mark during a transfer was taken for the reply that ends it.
+  Marks are now passed over. They buy no time: the reply's limit holds for
+  the marks and the waits between them together, and the progress hook is
+  called for each mark.
+
+Error codes:
+- A TLS handshake that failed for any reason on the control connection was
+  reported as `CertValidationFailed`, and a certificate that did not match
+  the pin as `ControlTlsHandshakeFailed`. They are now the right way round.
+- A data connection that failed its handshake was reported as
+  `SessionReuseRequired`. That code is now only given when the server says so
+  (`522`, or a reply that names session reuse).
+
 ### Changed
+- Every socket is non-blocking once its TCP connection is up, and all waiting
+  is done by the library with a progress pulse every few milliseconds. Three
+  stretches inside Mbed stay out of its reach: the name lookup of a host
+  given as a name (about 15 s when the DNS server does not answer), the TCP
+  `connect()`, which blocks until the network stack gives up, and up to a
+  second for closing a connection whose peer is silent (see README,
+  "Watchdog and long operations").
+- A data connection goes to the address the control connection reached. The
+  host name is no longer looked up again for every transfer.
+- `reconnect()` works with a root CA (`ImportedCert`) as well.
+- `mkd()`, `size()`, `list()`, `dele()`, `rmd()` and `rename()` report trace
+  phases (`mkd:send`, `list:read`, `rename:rnto` and so on).
+- Error texts for a lost control connection now say what happened and during
+  which command, for example `The server closed the control connection
+  (SIZE).`
 - Removed `PortentaEthernet` from `library.properties` `depends` to satisfy
   Arduino Lint Library Manager index validation (`LP048`).
+
+### Added
+- `extras/pc-tests`: the library's sources built on a Linux PC with Mbed TLS
+  2.25.0 and Mbed's TLS socket, a scripted FTPS server with faults, and 49
+  regression checks. A new workflow runs them for every push and pull
+  request.
+- README, "What a failed call leaves behind": what `lastError()` and
+  `ftpsIsSessionDead()` tell of the session after a failed call, and the two
+  cases in which the helper is not a test for an open session (a call that
+  is refused for its arguments leaves an open session open; `quit()` always
+  ends it). The PC tests hold every failed step to it.
+
+### Removed
+- The copy of the control connection's TLS session that was kept for the data
+  connections. It was never applied: Mbed TLS refuses
+  `mbedtls_ssl_set_session()` before `mbedtls_ssl_setup()`, and Mbed's TLS
+  socket runs that only inside `connect()`. Data connections do not reuse the
+  session, as before.
 
 ## [0.3.0] - 2026-06-29
 

@@ -19,3 +19,7 @@ Thumbs.db
 # Arduino IDE
 *.ino.bootloader.bin
 *.ino.with_bootloader.bin
+
+# PC tests: fetched sources and build output (extras/pc-tests/setup.sh)
+extras/pc-tests/work/
+__pycache__/

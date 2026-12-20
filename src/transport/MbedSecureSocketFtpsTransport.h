@@ -9,9 +9,8 @@
 #include "IFtpsTransport.h"
 
 class NetworkInterface;
-class TCPSocket;
+class FtpsMeteredTcpSocket;
 class TLSSocketWrapper;
-struct mbedtls_ssl_session;
 
 class MbedSecureSocketFtpsTransport : public IFtpsTransport {
 public:
@@ -32,16 +31,20 @@ public:
   int dataWrite(const uint8_t *buf, size_t len) override;
   bool dataConnected() override;
   void closeData() override;
+  void closeDataAfterWrite(uint32_t waitMs) override;
+  bool dataEndedCleanly() override;
 
   void closeAll() override;
 
   bool getPeerCertFingerprint(char *out, size_t outLen) override;
   int getLastTlsError() override;
+  FtpTlsFailure getLastTlsFailure() override;
   int getLastNsapiError() override;
 
 private:
-  bool connectSocket(TCPSocket *&socket,
+  bool connectSocket(FtpsMeteredTcpSocket *&socket,
                      const FtpEndpoint &ep,
+                     bool sameHostAsControl,
                      char *error,
                      size_t errorSize);
   bool configureTlsSocket(TLSSocketWrapper &socket,
@@ -52,23 +55,22 @@ private:
                                       const char *expectedFingerprint,
                                       char *error,
                                       size_t errorSize);
-  void clearCachedControlSession();
-  void cacheControlSession();
-  bool applyCachedControlSession(TLSSocketWrapper &socket);
+  bool runHandshake(TLSSocketWrapper &socket,
+                    FtpsMeteredTcpSocket &tcp,
+                    const FtpTlsConfig &tls);
   void destroySockets();
   bool fingerprintFromSocket(TLSSocketWrapper &socket, char *out, size_t outLen);
   void closeControl();
 
   NetworkInterface *_network = nullptr;
-  TCPSocket *_controlSocket = nullptr;
+  FtpsMeteredTcpSocket *_controlSocket = nullptr;
   TLSSocketWrapper *_controlTls = nullptr;
-  TCPSocket *_dataSocket = nullptr;
+  FtpsMeteredTcpSocket *_dataSocket = nullptr;
   TLSSocketWrapper *_dataTls = nullptr;
   bool _controlConnected = false;
   bool _dataConnected = false;
-  mbedtls_ssl_session *_cachedControlSession = nullptr;
-  bool _cachedControlSessionValid = false;
   int _lastTlsError = 0;
+  FtpTlsFailure _lastTlsFailure = FtpTlsFailure::None;
   // Most-recent NSAPI socket-layer error (e.g. -3005 NSAPI_ERROR_NO_SOCKET
   // from socket->open(), -3008 NSAPI_ERROR_CONNECTION_TIMEOUT from
   // socket->connect(), etc.). 0 when last socket op succeeded.

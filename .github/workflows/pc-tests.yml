@@ -1,0 +1,35 @@
+name: PC Tests
+
+# Builds the library's sources on Linux (Mbed TLS and Mbed's TLS socket as in
+# the Opta's core, a stand-in for the TCP socket) and runs the regression
+# checks against a scripted FTPS server. See extras/pc-tests/README.md.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build the test driver
+        run: bash extras/pc-tests/setup.sh "$RUNNER_TEMP/ftps-pc"
+
+      - name: Run the checks
+        run: python3 extras/pc-tests/regress.py --work "$RUNNER_TEMP/ftps-pc"
+
+      - name: Keep the servers' logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-tests-logs
+          path: ${{ runner.temp }}/ftps-pc/logs
+          if-no-files-found: ignore

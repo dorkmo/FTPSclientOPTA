@@ -13,9 +13,29 @@
 #include <stddef.h>
 
 class NetworkInterface;
+struct FtpsReplyReader;
 
 // Optional hook invoked during internal FTPS I/O wait loops.
 // Sketches can set this to service watchdogs while transfers are active.
+//
+// Every wait inside the library has a time limit and calls the hook at
+// least every few milliseconds while it waits, so a call cannot stay silent
+// for long and cannot wait for ever. A server cannot stretch a limit by
+// keeping the library busy either: replies that are passed over buy no time,
+// and the TLS layer is handed one record's worth of input per call.
+//
+// Three stretches are inside Mbed and out of the library's reach. Nothing of
+// the sketch runs during them, the hook included, so a sketch with a watchdog
+// has to cover them on its own (see the README):
+//  - The name lookup at the start of connect() and discoverFingerprint(),
+//    when the host is given as a name. Mbed's resolver waits for the DNS
+//    server inside the call: with the Opta core's settings three tries of
+//    5 s, so about 15 s when no answer comes. A host given as an IP address
+//    is not looked up.
+//  - The TCP connect of the control connection and of each data connection.
+//    Mbed's connect() blocks until the network stack gives up: about 18 s for
+//    a host that does not answer, about 31 s when not even ARP is answered.
+//  - Closing a connection whose peer has gone silent: up to one second.
 typedef void (*FtpsProgressCallback)();
 void setFtpsClientProgressHook(FtpsProgressCallback hook);
 
@@ -35,6 +55,14 @@ public:
   bool begin(NetworkInterface *network, char *error, size_t errorSize);
 
   /// Connect to the FTPS server described by config.
+  ///
+  /// The configuration is checked first. One that is refused changes
+  /// nothing: a session that is open stays open, and the stored
+  /// configuration stays. lastError() is then ConnectionFailed, LoginRejected
+  /// or CertValidationFailed, the codes of a connect() that failed on the
+  /// way, so ftpsIsSessionDead() answers true for it all the same. With a
+  /// configuration that is good the session that is open is ended first, and
+  /// when the call then fails no session is open.
   bool connect(const FtpsServerConfig &config, char *error, size_t errorSize);
 
   /// Register an optional trace callback for diagnostic phase updates.
@@ -79,10 +107,21 @@ public:
                 size_t &bytesRead, char *error, size_t errorSize);
 
   /// Diagnostic: Test if control connection is still alive (sends NOOP).
-  /// Returns true if control channel responds, false if dead.
+  /// Returns true when the server answers 200. false with ConnectionFailed:
+  /// no session is open, or the NOOP was not answered (the connection is
+  /// lost, the server said 421, or 15 s passed without a reply) and the
+  /// session has been closed. false with TransferFailed: the server refused
+  /// the NOOP, and the session stays open.
   bool isControlAlive(char *error, size_t errorSize);
 
-  /// Send QUIT and close all sockets.
+  /// Send QUIT when a session is open, and close all sockets in any case:
+  /// no session is open afterwards, whatever the server answered.
+  ///
+  /// lastError() then tells how the QUIT went: None for a 221, QuitFailed
+  /// for any other reply or none. With no session open nothing is sent and
+  /// lastError() is not changed (before begin() it is set to None).
+  /// ftpsIsSessionDead() is not a question for after quit(): it answers
+  /// false for None and for QuitFailed, and the session is closed.
   void quit();
 
   /// Probe an FTPS server just far enough (TCP + banner + AUTH TLS +
@@ -91,6 +130,11 @@ public:
   /// intentionally skipped so this works before the operator has trusted
   /// anything. Use the returned 64-hex-char string to populate the
   /// `fingerprint` field of a subsequent verified FtpsServerConfig.
+  ///
+  /// A session that is open is ended by this call, also when it succeeds:
+  /// call connect() afterwards. Only a call that is refused for its
+  /// arguments (no host, port 0, an output buffer of less than 65 bytes)
+  /// leaves the session as it was.
   ///
   /// Requires begin() to have been called first. `tlsServerName` is
   /// optional — if null/empty, falls back to `host`. On success, writes
@@ -108,7 +152,7 @@ public:
   /// flow using the cached configuration. Use this between large transfers
   /// to work around Mbed-OS socket teardown issues that can leave the control
   /// channel in a zombie state. Returns false if reconnect fails.
-  /// Currently supports Fingerprint trust mode only.
+  /// Works in both trust modes.
   bool reconnect(char *error, size_t errorSize);
 
   /// Opt-in: when set true, store() will automatically call reconnect()
@@ -116,7 +160,10 @@ public:
   /// existing single-session behavior). Reset by connect().
   void setReconnectBetweenStores(bool enabled);
 
-  /// Return the error code from the last failed operation.
+  /// Return the error code of the last call that sets one. Every call that
+  /// returns bool does (None when it succeeded), and quit() does when it
+  /// sent a QUIT. After a call that returned false, ftpsIsSessionDead()
+  /// tells from this code whether to go on with the session (FtpsErrors.h).
   FtpsError lastError() const;
 
   /// Return the most recent NSAPI socket-layer error code (e.g. -3005
@@ -155,6 +202,19 @@ private:
                          char *error,
                          size_t errorSize,
                          const char *message);
+  bool failLostControl(int replyResult,
+                       const char *reply,
+                       const char *during,
+                       char *error,
+                       size_t errorSize);
+  bool failTransfer(FtpsError code,
+                    const char *message,
+                    FtpsReplyReader &reader,
+                    int knownReply,
+                    char *error,
+                    size_t errorSize);
+  bool failDataTls(FtpsReplyReader &reader, char *error, size_t errorSize);
+  int probeDirectory(const char *remoteDir, char *error, size_t errorSize);
 };
 
 #endif // FTPS_CLIENT_H
