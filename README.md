@@ -9,7 +9,7 @@ FTPSclientOPTA is a general-purpose FTPS client library for Arduino Opta devices
 The goal is to provide a reusable, Opta-first FTPS library built on the board's Ethernet and Mbed networking stack, with initial validation targeted against a WD My Cloud PR4100, vsftpd, and FileZilla Server, and designed to support other standards-compliant FTPS servers over time.
 
 > [!NOTE]
-> This library has been validated on real Arduino Opta hardware with all core operations (connect, mkdir, upload, size, download, quit) passing against a pyftpdlib FTPS server. Treat it as early-release — broader server interoperability testing is still in progress.
+> This library has been validated on real Arduino Opta hardware with all core operations (connect, mkdir, upload, size, download, quit) passing against a pyftpdlib FTPS server. Treat it as early-release — broader server interoperability testing is still in progress. The changes of 0.4.0 have been tested on a PC only so far (see [Current Status](#current-status)).
 
 ## Project Goals
 
@@ -284,11 +284,18 @@ The library has been validated on real Arduino Opta hardware:
   `xport:open-failed:*` / `xport:connect-failed:*` traces for
   fine-grained socket-lifecycle observability
 
+That validation was made with the versions before 0.4.0. The changes of 0.4.0
+(every wait has one time limit and a progress pulse, and a failed call leaves
+the session either closed or in step: see [CHANGELOG.md](CHANGELOG.md)) were
+found and tested on a PC, with [extras/pc-tests](extras/pc-tests/README.md).
+They have not yet been confirmed on a board.
+
 Remaining work:
 
 1. Broader server interoperability testing (FileZilla Server, vsftpd, WD My Cloud PR4100)
 2. Imported PEM certificate trust validation on hardware
 3. Broader example compile validation across the included sketches
+4. Confirmation of the changes of 0.4.0 on hardware
 
 ## Limitations
 

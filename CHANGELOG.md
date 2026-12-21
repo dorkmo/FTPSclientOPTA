@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
 ### Fixed
 These were found and tested on a PC: the library's sources with Mbed TLS and
 Mbed's TLS socket as in the Opta's core, a stand-in TCP socket and, for the
@@ -106,8 +108,6 @@ Error codes:
 - Error texts for a lost control connection now say what happened and during
   which command, for example `The server closed the control connection
   (SIZE).`
-- Removed `PortentaEthernet` from `library.properties` `depends` to satisfy
-  Arduino Lint Library Manager index validation (`LP048`).
 
 ### Added
 - `extras/pc-tests`: the library's sources built on a Linux PC with Mbed TLS
@@ -146,6 +146,12 @@ Error codes:
 
   Powers the "Discover SHA-256 Fingerprint" button on the FTP settings
   page in SenaxTankAlarm server v2.0.70+.
+
+## [0.2.4] - 2026-04-19
+
+### Changed
+- Removed `PortentaEthernet` from `library.properties` `depends` to satisfy
+  Arduino Lint Library Manager index validation (`LP048`).
 
 ## [0.2.3] - 2026-04-18
 
