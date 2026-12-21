@@ -23,3 +23,6 @@ Thumbs.db
 # PC tests: fetched sources and build output (extras/pc-tests/setup.sh)
 extras/pc-tests/work/
 __pycache__/
+
+# What the Pyftpdlib example's test server receives (ftps_server.py keeps it here)
+examples/PyftpdlibLiveTest/ftp_root/
