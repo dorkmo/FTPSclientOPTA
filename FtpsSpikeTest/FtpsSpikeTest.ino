@@ -47,9 +47,13 @@ static const uint32_t SOCK_TIMEOUT_MS = 15000;
 // ============================================================================
 
 static NetworkInterface *gNet = nullptr;
+static bool gAllPassed = true;  // no step reported a failure
 
 // Print a pass/fail line and return the bool for chaining
 static bool report(const char *step, bool ok, const char *detail = nullptr) {
+  if (!ok) {
+    gAllPassed = false;
+  }
   Serial.print(ok ? "[PASS] " : "[FAIL] ");
   Serial.print(step);
   if (detail) {
@@ -273,6 +277,7 @@ void setup() {
       ctrlSock.close();
       return;
     }
+    gAllPassed = true;  // the fallback did what the first try did not
   }
   Serial.println();
 
@@ -465,6 +470,8 @@ void setup() {
     Serial.println("*** This is often caused by TLS session reuse enforcement ***");
     Serial.println("*** Check server logs for 'session reuse required' ***");
     Serial.println("*** TLSSocketWrapper may not propagate the control session ***");
+    Serial.println("*** Or the server starts TLS only once it has the STOR command. The ***");
+    Serial.println("*** library sends STOR first; this sketch shakes hands before it ***");
     Serial.print("  Mbed TLS error code: ");
     Serial.println(dataHsErr);
     dataSock.close();
@@ -521,9 +528,13 @@ void setup() {
   // ------------------------------------------------------------------
   Serial.println();
   Serial.println("==============================================");
-  Serial.println("  SPIKE COMPLETE — ALL STEPS PASSED");
+  Serial.println(gAllPassed ? "  SPIKE COMPLETE — ALL STEPS PASSED"
+                            : "  SPIKE COMPLETE — NOT ALL STEPS PASSED, see [FAIL] above");
   Serial.println("==============================================");
   Serial.println();
+  if (!gAllPassed) {
+    return;
+  }
   Serial.println("Option C (TLSSocketWrapper / MbedSecureSocketFtpsTransport)");
   Serial.println("is viable for Explicit FTPS on Arduino Opta.");
   Serial.println();

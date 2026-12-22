@@ -106,6 +106,10 @@ Fields:
 - `path` (remote file path)
 - `payload` (small upload text)
 
+All fields of a request are taken or none of them. When one is refused, the
+answer is `400`, `lastSuccess` is `false` and `lastMessage` says which and why.
+The form body can have 1023 characters.
+
 Response:
 - Same status JSON shape as `/status`.
 
@@ -126,6 +130,8 @@ Response fields include:
 - `busy`, `connected`, `lastSuccess`
 - `lastError`, `lastBytes`, `downloadBytes`, `lastDurationMs`
 - `lastAction`, `lastMessage`, `downloadPreview`
+- `outcomes`: how many outcomes there were since the start. It goes up with every
+  `/set` and `/action`, so a new value means that the `last...` fields are new.
 - `config` object snapshot
 - `logs` array
 
@@ -223,5 +229,12 @@ curl -s "$BASE/action?op=quit" -H "X-Harness-Token: $TOKEN"
 ## Common Failures
 
 - `401 Unauthorized`: token missing, wrong, or not unlocked.
-- `400 Bad Request`: malformed form body or missing required parameter.
-- FTPS action failure with `lastError != 0`: check `lastMessage`, then export `/report` for full context.
+- `400 Bad Request`: malformed form body, a setting that was refused, or a missing
+  required parameter.
+- `413 Payload Too Large` and `414 URI Too Long`: the form body or the request line
+  is too long. The answer is a line of text, not JSON, and the status does not
+  change.
+- An action worked when `lastSuccess` is `true`. When it is `false`, `lastError` is
+  the library's error (`FtpsErrors.h`), or 0 when the action was refused before
+  the library was called ("Connect first."). `lastMessage` says what happened;
+  export `/report` for full context.
