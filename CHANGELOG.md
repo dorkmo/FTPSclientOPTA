@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Removed
+- A file that a test run had left in `examples/PyftpdlibLiveTest/ftp_root/`.
+  Git now ignores what that example's test server receives.
+
 ## [0.4.0] - 2026-12-20
 
 ### Fixed
