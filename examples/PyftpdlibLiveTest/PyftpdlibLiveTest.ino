@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - pyftpdlib Live Test
+// FTPSclientOPTA - pyftpdlib Live Test
 // SPDX-License-Identifier: CC0-1.0
 //
 // Live FTPS integration test for Arduino Opta against a pyftpdlib server.

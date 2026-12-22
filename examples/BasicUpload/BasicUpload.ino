@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - Basic Upload Example
+// FTPSclientOPTA - Basic Upload Example
 // SPDX-License-Identifier: CC0-1.0
 //
 // Upload a small buffer to an FTPS server using Explicit TLS.

@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - Opta Web File Manager Live Test
+// FTPSclientOPTA - Opta Web File Manager Live Test
 // SPDX-License-Identifier: CC0-1.0
 //
 // Hosts a small web UI on Arduino Opta for FTPS settings, transfer checks,
@@ -53,7 +53,9 @@ static const size_t kFsListPreviewLen = 640;
 static const uint32_t kHttpReadTimeoutMs = 1500;
 
 static const bool kEnableAuthGate = true;
+// Set your own passcode here. While it is still the default, the log warns.
 static const char *kHarnessPasscode = "change-this-passcode";
+static const char *kDefaultPasscode = "change-this-passcode";
 static const size_t kAuthPasscodeLen = 64;
 static const size_t kAuthTokenLen = 33;
 
@@ -337,7 +339,7 @@ static const char kWebPage[] = R"HTML(
         <div class="auth-grid">
           <div>
             <label for="auth-pass">Harness Passcode</label>
-            <input id="auth-pass" type="password" placeholder="change-me-opta">
+            <input id="auth-pass" type="password" placeholder="set in the sketch">
           </div>
           <button class="accent" id="btn-auth">Unlock</button>
           <span id="auth-state" class="pill p-warn">Locked</span>
@@ -358,7 +360,7 @@ static const char kWebPage[] = R"HTML(
           </div>
           <div>
             <label for="pass">Password</label>
-            <input id="pass" type="password" placeholder="testpass">
+            <input id="pass" type="password" placeholder="empty: keep the stored one">
           </div>
           <div>
             <label for="trust">Trust Mode</label>
@@ -517,7 +519,10 @@ static const char kWebPage[] = R"HTML(
       p.set('host', s.ids.host.value.trim());
       p.set('port', s.ids.port.value.trim());
       p.set('user', s.ids.user.value);
-      p.set('pass', s.ids.pass.value);
+      // The page is never told the stored password. An empty field keeps it.
+      if (s.ids.pass.value) {
+        p.set('pass', s.ids.pass.value);
+      }
       p.set('sni', s.ids.sni.value.trim());
       p.set('trust', s.ids.trust.value);
       p.set('fp', s.ids.fp.value.trim());
@@ -1269,6 +1274,15 @@ bool buildLocalFsListing(const char *requestedPath, char *out, size_t outSize) {
                   path) > 0;
 }
 
+// Whether the session of the last connect() can still be used. A call that
+// failed can have closed it: its error code tells (FtpsErrors.h).
+bool sessionIsOpen() {
+  if (gStatus.connected && ftpsIsSessionDead(gFtps.lastError())) {
+    gStatus.connected = false;
+  }
+  return gStatus.connected;
+}
+
 bool ensureFtpsBegun(char *error, size_t errorSize) {
   if (gFtpsBegun) {
     return true;
@@ -1334,7 +1348,7 @@ bool runConnectAction(char *message, size_t messageSize, size_t &bytesOut) {
 bool runUploadAction(char *message, size_t messageSize, size_t &bytesOut) {
   bytesOut = 0;
 
-  if (!gStatus.connected) {
+  if (!sessionIsOpen()) {
     copyStringToBuffer("Connect first.", message, messageSize);
     return false;
   }
@@ -1389,7 +1403,7 @@ bool runDownloadAction(char *message, size_t messageSize, size_t &bytesOut) {
   gStatus.downloadPreview[0] = '\0';
   gStatus.downloadBytes = 0;
 
-  if (!gStatus.connected) {
+  if (!sessionIsOpen()) {
     copyStringToBuffer("Connect first.", message, messageSize);
     return false;
   }
@@ -1538,7 +1552,7 @@ void sendReportText(EthernetClient &client) {
   client.print(F("uptime_sec="));
   client.println(millis() / 1000UL);
   client.print(F("connected="));
-  client.println(gStatus.connected ? F("true") : F("false"));
+  client.println(sessionIsOpen() ? F("true") : F("false"));
   client.print(F("busy="));
   client.println(gStatus.busy ? F("true") : F("false"));
   client.print(F("last_action="));
@@ -1594,7 +1608,7 @@ void sendStatusJson(EthernetClient &client, const char *statusCode = "200 OK") {
   client.print(F("\"busy\":"));
   client.print(gStatus.busy ? F("true") : F("false"));
   client.print(F(",\"connected\":"));
-  client.print(gStatus.connected ? F("true") : F("false"));
+  client.print(sessionIsOpen() ? F("true") : F("false"));
   client.print(F(",\"lastSuccess\":"));
   client.print(gStatus.lastSuccess ? F("true") : F("false"));
 
@@ -1716,7 +1730,7 @@ void handleFsRequest(const char *query, EthernetClient &client) {
     return;
   }
 
-  if (!gStatus.connected) {
+  if (!sessionIsOpen()) {
     size_t connectBytes = 0;
     char connectMsg[kStatusMessageLen] = {};
     if (!runConnectAction(connectMsg, sizeof(connectMsg), connectBytes)) {
@@ -2167,7 +2181,7 @@ void setup() {
 
   if (kEnableAuthGate) {
     pushLog("Auth gate enabled. Use /auth to unlock protected routes.");
-    if (strcmp(kHarnessPasscode, "change-me-opta") == 0) {
+    if (strcmp(kHarnessPasscode, kDefaultPasscode) == 0) {
       pushLog("WARNING: kHarnessPasscode is still default; change it before non-isolated use.");
     }
   } else {

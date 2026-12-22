@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - Explicit FTPS client library for Arduino Opta
+// FTPSclientOPTA - Explicit FTPS client library for Arduino Opta
 // SPDX-License-Identifier: CC0-1.0
 //
 // Explicit FTPS client implementation.
@@ -281,9 +281,14 @@ bool containsIgnoreCase(const char *haystack, const char *needle) {
   return false;
 }
 
+// True when the text of a 550 says plainly that the path is there already. The
+// word alone does not: a server that misses the parent folder says "does not
+// exist". What is not plain here is settled by a look at the folder itself.
 bool ftpReplyLooksLikeExistingPath(const char *reply) {
-  return containsIgnoreCase(reply, "exist") ||
-         containsIgnoreCase(reply, "already");
+  return containsIgnoreCase(reply, "already exists") ||
+         containsIgnoreCase(reply, "file exists") ||
+         containsIgnoreCase(reply, "directory exists") ||
+         containsIgnoreCase(reply, "folder exists");
 }
 
 bool parseSizeReplyBytes(const char *reply, size_t &remoteBytes) {
@@ -2354,7 +2359,12 @@ bool FtpsClient::discoverFingerprint(const char *host,
 
   FtpTlsConfig tls;
   tls.securityMode = FtpTlsSecurityMode::ExplicitTls;
-  tls.serverName = hasValue(tlsServerName) ? tlsServerName : host;
+  // As in connect(): an IP address is not sent as SNI.
+  if (hasValue(tlsServerName)) {
+    tls.serverName = tlsServerName;
+  } else if (!isIpLiteral(host)) {
+    tls.serverName = host;
+  }
   tls.pinnedFingerprint = nullptr;       // we are discovering it
   tls.rootCaPem = nullptr;
   tls.validateServerCert = false;        // accept any cert so we can read it

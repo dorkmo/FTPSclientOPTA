@@ -7,7 +7,7 @@ key.generate_key(crypto.TYPE_RSA, 2048)
 
 cert = crypto.X509()
 cert.get_subject().CN = "ftps-test-server"
-cert.get_subject().O = "ArduinoOPTA-FTPS Test"
+cert.get_subject().O = "FTPSclientOPTA Test"
 cert.set_serial_number(1000)
 cert.gmtime_adj_notBefore(0)
 cert.gmtime_adj_notAfter(365 * 24 * 60 * 60)

@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - Explicit FTPS client library for Arduino Opta
+// FTPSclientOPTA - Explicit FTPS client library for Arduino Opta
 // SPDX-License-Identifier: CC0-1.0
 //
 // Explicit FTPS client for Arduino Opta.
@@ -156,8 +156,9 @@ public:
   bool reconnect(char *error, size_t errorSize);
 
   /// Opt-in: when set true, store() will automatically call reconnect()
-  /// before each upload after the first. Default is false (preserves
-  /// existing single-session behavior). Reset by connect().
+  /// before each upload after the first. Default is false (one session for
+  /// all uploads). The setting stays until it is changed: connect() does not
+  /// reset it.
   void setReconnectBetweenStores(bool enabled);
 
   /// Return the error code of the last call that sets one. Every call that
@@ -171,8 +172,9 @@ public:
   /// NSAPI_ERROR_CONNECTION_TIMEOUT). Returns 0 if no socket-layer
   /// failure has been recorded since the last successful socket op.
   /// Useful for application-level retry policy: a DataConnectionFailed
-  /// caused by -3005 is typically retriable after a TIME_WAIT drain,
-  /// while -3008/-3001 generally are not.
+  /// caused by -3005 can pass on a second try once a socket is free again.
+  /// A server that is slow to close holds one for up to 20 s, so try again
+  /// after 25 s. -3008/-3001 generally do not pass on a second try.
   int lastNsapiError() const;
 
 private:

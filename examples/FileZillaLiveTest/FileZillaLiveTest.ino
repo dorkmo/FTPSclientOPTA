@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - FileZilla Live Test
+// FTPSclientOPTA - FileZilla Live Test
 // SPDX-License-Identifier: CC0-1.0
 //
 // Live FTPS integration test for Arduino Opta against FileZilla Server.
