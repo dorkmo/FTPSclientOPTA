@@ -486,7 +486,6 @@ static const char kWebPage[] = R"HTML(
     function beginAction() {
       s.pending = true;
       ++s.turn;
-      s.requestError = null;
       setActionButtonsDisabled(true);
     }
 
@@ -580,7 +579,10 @@ static const char kWebPage[] = R"HTML(
 
       hydrateForm(data.config);
 
-      if (s.requestError && s.requestError.outcomes !== data.outcomes) {
+      // Settings that were taken although their answer was lost are no such
+      // outcome: the action that they were sent for did not follow.
+      if (s.requestError && s.requestError.outcomes !== data.outcomes &&
+          !(data.lastAction === 'set' && data.lastSuccess)) {
         s.requestError = null;
       }
       s.outcomes = data.outcomes;
@@ -666,6 +668,7 @@ static const char kWebPage[] = R"HTML(
       }
 
       beginAction();
+      s.requestError = null;
 
       try {
         const setResult = await saveConfig();
@@ -697,6 +700,7 @@ static const char kWebPage[] = R"HTML(
       }
     }
 
+    // A report has no outcome. The one on the page stays, a failed request too.
     async function exportReport() {
       if (s.pending || !s.authorized) {
         return;
@@ -714,6 +718,10 @@ static const char kWebPage[] = R"HTML(
           const authData = await res.json();
           applyUnauthorized(authData.message || 'Auth required');
           return;
+        }
+
+        if (!res.ok) {
+          throw new Error((await res.text()).trim() || 'HTTP ' + res.status);
         }
 
         const blob = await res.blob();
