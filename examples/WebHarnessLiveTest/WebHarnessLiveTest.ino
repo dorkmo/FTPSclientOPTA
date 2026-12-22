@@ -1286,6 +1286,8 @@ bool runConnectAction(char *message, size_t messageSize, size_t &bytesOut, FtpsE
   if (!gFtps.connect(config, error, sizeof(error))) {
     code = gFtps.lastError();
     copyStringToBuffer(hasValue(error) ? error : "connect() failed.", message, messageSize);
+    // Refused for one of the settings, connect() leaves the session before it open.
+    gFtps.quit();
     gStatus.connected = false;
     return false;
   }
