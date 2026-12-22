@@ -50,6 +50,8 @@ static const size_t kDownloadBufferSize = 512;
 static const size_t kDownloadPreviewLen = 384;
 
 static const uint32_t kHttpReadTimeoutMs = 1500;
+// A browser sends a request in one go: after this long without a byte it is over.
+static const uint32_t kHttpQuietMs = 100;
 
 static const bool kEnableAuthGate = true;
 static const char *kHarnessPasscode = "change-me-opta";
@@ -90,6 +92,7 @@ struct HarnessStatus {
   size_t lastBytes = 0;
   size_t downloadBytes = 0;
   unsigned long lastDurationMs = 0;
+  unsigned long outcomes = 0;  // how many there were: tells the page of a new one
   char lastAction[kActionNameLen] = "idle";
   char lastMessage[kStatusMessageLen] = "Ready.";
   char downloadPreview[kDownloadPreviewLen] = {};
@@ -417,6 +420,8 @@ static const char kWebPage[] = R"HTML(
       pending: false,
       authorized: false,
       authToken: '',
+      outcomes: 0,
+      requestError: null,
       ids: {
         authPass: document.getElementById('auth-pass'),
         authState: document.getElementById('auth-state'),
@@ -509,9 +514,52 @@ static const char kWebPage[] = R"HTML(
     function applyUnauthorized(message) {
       s.authorized = false;
       s.authToken = '';
+      s.requestError = null;
       renderAuthState(message || 'Locked');
       setActionButtonsDisabled(false);
       s.ids.lastMessage.textContent = message || 'Auth required.';
+    }
+
+    function renderOutcome(outcome) {
+      s.ids.lastAction.textContent = outcome.lastAction;
+      s.ids.lastSuccess.textContent = String(outcome.lastSuccess);
+      s.ids.lastError.textContent = String(outcome.lastError);
+      s.ids.lastDuration.textContent = String(outcome.lastDurationMs) + ' ms';
+      s.ids.lastBytes.textContent = String(outcome.lastBytes);
+      s.ids.lastMessage.textContent = outcome.lastMessage;
+
+      const opPillClass = outcome.lastSuccess ? 'p-ok' : (outcome.lastError === 0 ? 'p-warn' : 'p-err');
+      s.ids.opPill.textContent = 'Operation: ' + outcome.lastAction;
+      s.ids.opPill.className = 'pill ' + opPillClass;
+    }
+
+    // A request that the sketch refused as a whole, or that got no answer. The
+    // status does not tell of it and would show the outcome of the step before,
+    // so this stays on the page until the sketch has a newer outcome.
+    function showRequestError(error) {
+      console.error(error);
+      if (!s.authorized) {
+        return;  // the page asks for the passcode
+      }
+      s.requestError = {
+        outcomes: s.outcomes,
+        lastAction: 'request',
+        lastSuccess: false,
+        lastError: 0,
+        lastDurationMs: 0,
+        lastBytes: 0,
+        lastMessage: 'Request failed: ' + error.message
+      };
+      renderOutcome(s.requestError);
+    }
+
+    // The sketch answers in JSON, and with a line of text when it refuses a
+    // request before it looks at the route.
+    async function readAnswer(res) {
+      if ((res.headers.get('Content-Type') || '').startsWith('application/json')) {
+        return res.json();
+      }
+      throw new Error((await res.text()).trim() || 'HTTP ' + res.status);
     }
 
     function renderStatus(data) {
@@ -521,21 +569,16 @@ static const char kWebPage[] = R"HTML(
 
       hydrateForm(data.config);
 
-      s.ids.lastAction.textContent = data.lastAction;
-      s.ids.lastSuccess.textContent = String(data.lastSuccess);
-      s.ids.lastError.textContent = String(data.lastError);
-      s.ids.lastDuration.textContent = String(data.lastDurationMs) + ' ms';
-      s.ids.lastBytes.textContent = String(data.lastBytes);
-      s.ids.lastMessage.textContent = data.lastMessage;
+      if (s.requestError && s.requestError.outcomes !== data.outcomes) {
+        s.requestError = null;
+      }
+      s.outcomes = data.outcomes;
+      renderOutcome(s.requestError || data);
       s.ids.downloadPreview.textContent = data.downloadPreview || '';
       s.ids.logs.textContent = (data.logs || []).join('\n');
 
       s.ids.connPill.textContent = data.connected ? 'Connection: connected' : 'Connection: disconnected';
       s.ids.connPill.className = 'pill ' + (data.connected ? 'p-ok' : 'p-warn');
-
-      const opPillClass = data.lastSuccess ? 'p-ok' : (data.lastError === 0 ? 'p-warn' : 'p-err');
-      s.ids.opPill.textContent = 'Operation: ' + data.lastAction;
-      s.ids.opPill.className = 'pill ' + opPillClass;
 
       if (!s.pending) {
         setActionButtonsDisabled(Boolean(data.busy));
@@ -602,7 +645,7 @@ static const char kWebPage[] = R"HTML(
         throw new Error('Unauthorized');
       }
 
-      return res.json();
+      return readAnswer(res);
     }
 
     async function doAction(op) {
@@ -611,6 +654,7 @@ static const char kWebPage[] = R"HTML(
       }
 
       s.pending = true;
+      s.requestError = null;
       setActionButtonsDisabled(true);
 
       try {
@@ -633,10 +677,10 @@ static const char kWebPage[] = R"HTML(
           return;
         }
 
-        const actionData = await actionRes.json();
+        const actionData = await readAnswer(actionRes);
         renderStatus(actionData);
       } catch (error) {
-        console.error(error);
+        showRequestError(error);
       } finally {
         s.pending = false;
         await refreshStatus();
@@ -649,6 +693,7 @@ static const char kWebPage[] = R"HTML(
       }
 
       s.pending = true;
+      s.requestError = null;
       setActionButtonsDisabled(true);
 
       try {
@@ -673,7 +718,7 @@ static const char kWebPage[] = R"HTML(
         a.remove();
         URL.revokeObjectURL(url);
       } catch (error) {
-        console.error(error);
+        showRequestError(error);
       } finally {
         s.pending = false;
         await refreshStatus();
@@ -831,8 +876,10 @@ void setOutcome(const char *action,
   gStatus.lastError = error;
   gStatus.lastBytes = bytes;
   gStatus.lastDurationMs = durationMs;
+  ++gStatus.outcomes;
   copyStringToBuffer(action, gStatus.lastAction, sizeof(gStatus.lastAction));
-  copyStringToBuffer(message, gStatus.lastMessage, sizeof(gStatus.lastMessage));
+  // A message that does not fit is cut: copyStringToBuffer() would leave none.
+  snprintf(gStatus.lastMessage, sizeof(gStatus.lastMessage), "%s", message);
 
   pushLog("%s %s (FtpsError=%d) %s",
           action,
@@ -1175,8 +1222,12 @@ bool ensureFtpsBegun(char *error, size_t errorSize) {
   return true;
 }
 
-bool runConnectAction(char *message, size_t messageSize, size_t &bytesOut) {
+// The actions. `code` is the library's error when a call of it failed, and None
+// when the action worked or was refused before the library was called: its
+// lastError() is of some earlier call then.
+bool runConnectAction(char *message, size_t messageSize, size_t &bytesOut, FtpsError &code) {
   bytesOut = 0;
+  code = FtpsError::None;
 
   if (!hasValue(gConfig.host) || !hasValue(gConfig.user) || !hasValue(gConfig.password)) {
     copyStringToBuffer("host, user, and pass are required.", message, messageSize);
@@ -1197,6 +1248,7 @@ bool runConnectAction(char *message, size_t messageSize, size_t &bytesOut) {
 
   char error[192] = {};
   if (!ensureFtpsBegun(error, sizeof(error))) {
+    code = gFtps.lastError();
     copyStringToBuffer(hasValue(error) ? error : "FtpsClient.begin() failed.", message, messageSize);
     gStatus.connected = false;
     return false;
@@ -1214,6 +1266,7 @@ bool runConnectAction(char *message, size_t messageSize, size_t &bytesOut) {
   config.validateServerCert = true;
 
   if (!gFtps.connect(config, error, sizeof(error))) {
+    code = gFtps.lastError();
     copyStringToBuffer(hasValue(error) ? error : "connect() failed.", message, messageSize);
     gStatus.connected = false;
     return false;
@@ -1224,8 +1277,9 @@ bool runConnectAction(char *message, size_t messageSize, size_t &bytesOut) {
   return true;
 }
 
-bool runUploadAction(char *message, size_t messageSize, size_t &bytesOut) {
+bool runUploadAction(char *message, size_t messageSize, size_t &bytesOut, FtpsError &code) {
   bytesOut = 0;
+  code = FtpsError::None;
 
   if (!sessionIsOpen()) {
     copyStringToBuffer("Connect first.", message, messageSize);
@@ -1249,6 +1303,7 @@ bool runUploadAction(char *message, size_t messageSize, size_t &bytesOut) {
                    payloadLen,
                    error,
                    sizeof(error))) {
+    code = gFtps.lastError();
     copyStringToBuffer(hasValue(error) ? error : "store() failed.", message, messageSize);
     return false;
   }
@@ -1277,8 +1332,9 @@ void buildDownloadPreview(const uint8_t *buffer, size_t bytesRead) {
   gStatus.downloadPreview[out] = '\0';
 }
 
-bool runDownloadAction(char *message, size_t messageSize, size_t &bytesOut) {
+bool runDownloadAction(char *message, size_t messageSize, size_t &bytesOut, FtpsError &code) {
   bytesOut = 0;
+  code = FtpsError::None;
   gStatus.downloadPreview[0] = '\0';
   gStatus.downloadBytes = 0;
 
@@ -1301,6 +1357,7 @@ bool runDownloadAction(char *message, size_t messageSize, size_t &bytesOut) {
                       bytesRead,
                       error,
                       sizeof(error))) {
+    code = gFtps.lastError();
     copyStringToBuffer(hasValue(error) ? error : "retrieve() failed.", message, messageSize);
     return false;
   }
@@ -1312,13 +1369,17 @@ bool runDownloadAction(char *message, size_t messageSize, size_t &bytesOut) {
   return true;
 }
 
-bool runQuitAction(char *message, size_t messageSize, size_t &bytesOut) {
+bool runQuitAction(char *message, size_t messageSize, size_t &bytesOut, FtpsError &code) {
   bytesOut = 0;
+  code = FtpsError::None;
 
+  const bool wasOpen = sessionIsOpen();
   gFtps.quit();
   gStatus.connected = false;
 
-  if (gFtps.lastError() == FtpsError::QuitFailed) {
+  // Without a session there was no QUIT to send, and the error is an old one.
+  if (wasOpen && gFtps.lastError() == FtpsError::QuitFailed) {
+    code = FtpsError::QuitFailed;
     copyStringToBuffer("QUIT did not receive a 221 reply before shutdown.", message, messageSize);
     return false;
   }
@@ -1471,6 +1532,9 @@ void sendStatusJson(EthernetClient &client, const char *statusCode = "200 OK") {
   client.print(F(",\"lastDurationMs\":"));
   client.print(gStatus.lastDurationMs);
 
+  client.print(F(",\"outcomes\":"));
+  client.print(gStatus.outcomes);
+
   client.print(F(",\"lastAction\":"));
   jsonPrintEscaped(client, gStatus.lastAction);
 
@@ -1533,6 +1597,26 @@ void sendTextResponse(EthernetClient &client, const char *statusCode, const char
   client.println(text);
 }
 
+// Refuses a request before all of it was read. The rest is read first: a
+// connection that is closed with unread data is reset, and the browser can lose
+// the answer by that.
+void refuseRequest(EthernetClient &client, const char *statusCode, const char *text) {
+  const unsigned long start = millis();
+  unsigned long lastByte = start;
+  while (client.connected() && millis() - start < kHttpReadTimeoutMs && millis() - lastByte < kHttpQuietMs) {
+    if (client.available() > 0) {
+      client.read();
+      lastByte = millis();
+    } else {
+      delay(1);
+    }
+  }
+
+  sendTextResponse(client, statusCode, text);
+  delay(1);
+  client.stop();
+}
+
 void handleAuthRequest(const char *method,
                        const char *body,
                        EthernetClient &client) {
@@ -1565,14 +1649,13 @@ void handleAuthRequest(const char *method,
 void handleActionRequest(const char *query, EthernetClient &client) {
   char op[kParamValueLen] = {};
   if (!readQueryValue(query, "op", op, sizeof(op))) {
-    copyStringToBuffer("Missing op query parameter.", gStatus.lastMessage, sizeof(gStatus.lastMessage));
-    setOutcome("action", false, FtpsError::ConnectionFailed, gStatus.lastMessage, 0, 0);
+    setOutcome("action", false, FtpsError::None, "Missing op query parameter.", 0, 0);
     sendStatusJson(client, "400 Bad Request");
     return;
   }
 
   if (gStatus.busy) {
-    setOutcome("busy", false, FtpsError::ConnectionFailed, "Another action is currently running.", 0, 0);
+    setOutcome("busy", false, FtpsError::None, "Another action is currently running.", 0, 0);
     sendStatusJson(client, "409 Conflict");
     return;
   }
@@ -1581,22 +1664,23 @@ void handleActionRequest(const char *query, EthernetClient &client) {
   unsigned long startMs = millis();
   bool ok = false;
   size_t bytes = 0;
+  FtpsError code = FtpsError::None;
   char message[kStatusMessageLen] = {};
 
   if (strcmp(op, "connect") == 0) {
-    ok = runConnectAction(message, sizeof(message), bytes);
-    setOutcome("connect", ok, gFtps.lastError(), message, bytes, millis() - startMs);
+    ok = runConnectAction(message, sizeof(message), bytes, code);
+    setOutcome("connect", ok, code, message, bytes, millis() - startMs);
   } else if (strcmp(op, "upload") == 0) {
-    ok = runUploadAction(message, sizeof(message), bytes);
-    setOutcome("upload", ok, gFtps.lastError(), message, bytes, millis() - startMs);
+    ok = runUploadAction(message, sizeof(message), bytes, code);
+    setOutcome("upload", ok, code, message, bytes, millis() - startMs);
   } else if (strcmp(op, "download") == 0) {
-    ok = runDownloadAction(message, sizeof(message), bytes);
-    setOutcome("download", ok, gFtps.lastError(), message, bytes, millis() - startMs);
+    ok = runDownloadAction(message, sizeof(message), bytes, code);
+    setOutcome("download", ok, code, message, bytes, millis() - startMs);
   } else if (strcmp(op, "quit") == 0) {
-    ok = runQuitAction(message, sizeof(message), bytes);
-    setOutcome("quit", ok, gFtps.lastError(), message, bytes, millis() - startMs);
+    ok = runQuitAction(message, sizeof(message), bytes, code);
+    setOutcome("quit", ok, code, message, bytes, millis() - startMs);
   } else {
-    setOutcome("action", false, FtpsError::ConnectionFailed, "Unknown op. Use connect, upload, download, or quit.", 0, millis() - startMs);
+    setOutcome("action", false, FtpsError::None, "Unknown op. Use connect, upload, download, or quit.", 0, millis() - startMs);
     gStatus.busy = false;
     sendStatusJson(client, "400 Bad Request");
     return;
@@ -1608,7 +1692,7 @@ void handleActionRequest(const char *query, EthernetClient &client) {
 
 void handleSetRequest(const char *query, EthernetClient &client) {
   if (gStatus.busy) {
-    setOutcome("set", false, FtpsError::ConnectionFailed, "Cannot update config while action is running.", 0, 0);
+    setOutcome("set", false, FtpsError::None, "Cannot update config while action is running.", 0, 0);
     sendStatusJson(client, "409 Conflict");
     return;
   }
@@ -1629,16 +1713,14 @@ void handleClient(EthernetClient &client) {
   // readHttpLine() cuts a line that does not fit. What is left of this one could
   // name another file.
   if (strlen(requestLine) >= sizeof(requestLine) - 1U) {
-    sendTextResponse(client, "414 URI Too Long", "Request line is too long.");
-    client.stop();
+    refuseRequest(client, "414 URI Too Long", "The request line is too long.");
     return;
   }
 
   char method[8] = {};
   char target[kRequestLineLen] = {};
   if (sscanf(requestLine, "%7s %767s", method, target) != 2) {
-    sendTextResponse(client, "400 Bad Request", "Malformed request line.");
-    client.stop();
+    refuseRequest(client, "400 Bad Request", "Malformed request line.");
     return;
   }
 
@@ -1656,8 +1738,7 @@ void handleClient(EthernetClient &client) {
       char *end = nullptr;
       unsigned long parsed = strtoul(headerValue, &end, 10);
       if (end == nullptr || *end != '\0') {
-        sendTextResponse(client, "400 Bad Request", "Invalid Content-Length header.");
-        client.stop();
+        refuseRequest(client, "400 Bad Request", "Invalid Content-Length header.");
         return;
       }
       contentLength = static_cast<size_t>(parsed);
@@ -1670,10 +1751,15 @@ void handleClient(EthernetClient &client) {
   }
 
   char body[kBodyLen] = {};
+  if (contentLength >= sizeof(body)) {
+    refuseRequest(client,
+                  "413 Payload Too Large",
+                  "The settings are too long together. Try a shorter upload text.");
+    return;
+  }
   if (contentLength > 0) {
     if (!readHttpBody(client, body, sizeof(body), contentLength)) {
-      sendTextResponse(client, "400 Bad Request", "Failed to read request body.");
-      client.stop();
+      refuseRequest(client, "400 Bad Request", "Failed to read request body.");
       return;
     }
   }

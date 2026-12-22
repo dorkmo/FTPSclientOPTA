@@ -23,6 +23,14 @@ and the library):
   the action ran with the mixture: it connected to the new host with the old
   port, or deleted a file on the old server. Now all of them are taken or none,
   the action does not run, and the reason stays on the page.
+- The two web examples: when a request was refused as a whole (settings that are
+  too long together) or got no answer, the page went on showing the outcome of
+  the step before it, "Upload completed." for an upload that never ran. It says
+  now that the request failed, and why. The sketch reads such a request to its
+  end before it answers, as the connection is reset otherwise and the browser
+  loses the reason (read in the core's sources; not tried on a board).
+- The two web examples: an action that was refused before the library was called
+  ("Connect first.") showed the error number of some earlier call. It is 0 now.
 - The two web examples: a control character in the upload text made the status
   unreadable for the page, which stayed locked until the board was restarted. A
   request line that is too long is refused instead of cut.
