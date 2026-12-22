@@ -4,93 +4,46 @@
 [![Compile Examples](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/compile-examples.yml/badge.svg)](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/compile-examples.yml)
 [![PC Tests](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/pc-tests.yml/badge.svg)](https://github.com/dorkmo/FTPSclientOPTA/actions/workflows/pc-tests.yml)
 
-FTPSclientOPTA is a general-purpose FTPS client library for Arduino Opta devices.
-
-The goal is to provide a reusable, Opta-first FTPS library built on the board's Ethernet and Mbed networking stack, with initial validation targeted against a WD My Cloud PR4100, vsftpd, and FileZilla Server, and designed to support other standards-compliant FTPS servers over time.
+An FTPS client library for the Arduino Opta: it uploads, downloads and manages files on an FTP server through an encrypted connection (Explicit FTPS, `AUTH TLS`). It uses the board's Ethernet port and the network stack of the Opta core.
 
 > [!NOTE]
-> This library has been validated on real Arduino Opta hardware with all core operations (connect, mkdir, upload, size, download, quit) passing against a pyftpdlib FTPS server. Treat it as early-release — broader server interoperability testing is still in progress. The changes of 0.4.0 have been tested on a PC only so far (see [Current Status](#current-status)).
+> The library has passed all core operations (connect, mkdir, upload, size, download, quit) on a real Arduino Opta against a pyftpdlib FTPS server. Other servers have not been tried on a board yet, and the changes of 0.4.0 have been tested on a PC only so far (see [Current Status](#current-status)).
 
-## Project Goals
+## What It Does
 
-- Provide a small Arduino-style FTPS client for Arduino Opta.
-- Ship Explicit FTPS (`AUTH TLS`) over Ethernet first.
-- Support protected passive-mode transfers (`PBSZ 0`, `PROT P`) for upload and download.
-- Keep certificate handling practical for field deployments.
-- Keep the session and transport model flexible enough to add Implicit FTPS and optional active mode later.
-- Stay general enough to support servers beyond the initial reference NAS.
+- Explicit FTPS over Ethernet, in passive mode, with protected data connections (`PBSZ 0`, `PROT P`)
+- Upload and download of a file that fits in RAM, in binary mode
+- List, delete, rename or move, make and remove folders, ask for a file's size
+- Trust by the SHA-256 fingerprint of the server's certificate, or by an imported certificate (PEM)
+- Read a server's fingerprint once, so that a sketch can offer it for confirmation
+- Error codes and texts that say whether the session can be used further, and helpers for retries
 
-## Planned v1 Scope
+It is a library for one job. Settings pages, stored settings, and rules for what to back up and when belong to the sketch.
 
-- Explicit FTPS only
-- Passive mode only
-- Binary transfers only
-- Upload and download primitives
-- Remote directory creation for nested application paths
-- Remote size preflight for variable-size downloads
-- SHA-256 fingerprint pinning
-- Imported PEM certificate trust
-- FTPS-specific error reporting suitable for field diagnostics
+## What It Does Not Do
 
-## Not in Scope for v1
+- Implicit FTPS, active mode, or plain FTP: there is no silent fallback to an unencrypted connection
+- Files larger than the RAM buffer that the sketch gives it
+- Copying whole folders by itself
+- Boards other than the Arduino Opta
 
-- Implicit FTPS
-- Active mode
-- Recursive sync
-- Delete, rename, or broader file-management helpers beyond the current integration set
-- Product-specific UI, config storage, or backup policy
-- Broad multi-board support claims before hardware validation
+The public configuration has no `securityMode` or `passiveMode` switch, so that a sketch cannot rely on a mode that does not exist.
 
-## Candidate v2 Scope
+**Ideas for later:** transfers in pieces for large files, reuse of the TLS session (some servers ask for it, see [Limitations](#limitations)), Implicit FTPS, and tests against more servers. Active mode comes last: it is awkward behind firewalls, and a NAS on the same network does not need it.
 
-- Explicit and Implicit FTPS modes under a common client API
-- Optional active-mode transfers in addition to passive mode
-- Capability discovery and directory helpers such as `FEAT`, `PWD`, `MLSD`, and `NLST`
-- File-management helpers such as `DELE`, `RNFR`/`RNTO`, and `RMD`
-- Stream-oriented transfer APIs in addition to buffer-based helpers
-- Broader certificate and trust-management options
-- Expanded interoperability testing across more FTPS servers
-- Possible support for additional Mbed-based Arduino targets after Opta support is stable
+## Requirements
 
-Active mode is worth keeping on the v2 backlog, but it should stay behind Implicit FTPS and passive-mode hardening. It adds firewall and NAT complexity, and it is less likely to matter for the initial Opta-to-NAS deployment patterns this library is targeting.
-
-## Compatible Hardware
-
-- Arduino Opta only for v1
-- Intended minimum core: `arduino:mbed_opta` 4.5.0 or later
-- Initial network path: Ethernet via `PortentaEthernet` and `Ethernet`
-
-## Reference Servers
-
-The v1 validation targets are:
-
-- **WD My Cloud PR4100** — NAS with built-in FTPS support
-- **vsftpd** — widely deployed Linux FTPS server
-- **FileZilla Server** — cross-platform FTPS server with GUI management
-
-These are reference servers, not a guarantee of universal FTPS compatibility. Broader compatibility claims should only be made after real interop testing.
-
-## Expected Dependencies
-
-When the first implementation lands, the library is expected to rely on:
-
-- Arduino Opta board support package
-- `PortentaEthernet` and `Ethernet`
-- Mbed networking interfaces exposed by the Opta core, including `NetworkInterface`, `TCPSocket`, and `TLSSocketWrapper`
+- An Arduino Opta with an Ethernet connection
+- The board package `arduino:mbed_opta`, 4.5.0 or later. It brings the network stack and the Ethernet library
+- An FTP server that offers Explicit FTPS in passive mode
 
 ## Installation
 
-FTPSclientOPTA is structured for Arduino Library Manager distribution.
+In the Arduino IDE: **Sketch → Include Library → Manage Libraries**, search for `FTPSclientOPTA`. Or download the `.zip` of a [release](https://github.com/dorkmo/FTPSclientOPTA/releases) and add it with **Add .ZIP Library**.
 
-Until the indexer has picked up the latest tagged release, you can also install it as a local library checkout.
-
-## Current API Direction
-
-The public API is intentionally small and Arduino-style. The current implementation direction looks like this:
+## Usage
 
 ```cpp
-// Illustrative usage.
-
 FtpsServerConfig config;
 config.host = "192.168.1.100";
 config.port = 21;
@@ -99,7 +52,7 @@ config.password = "pass";
 config.tlsServerName = "nas.local";
 config.trustMode = FtpsTrustMode::Fingerprint;
 config.fingerprint = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
-// Current implementation is fail-closed and requires certificate validation.
+// The certificate is always checked. There is no way to switch that off.
 config.validateServerCert = true;
 
 FtpsClient client;
@@ -142,7 +95,7 @@ if (client.connect(config, error, sizeof(error))) {
 }
 ```
 
-The public API surface is `begin()`, `connect()`, `discoverFingerprint()`, `reconnect()`, `setReconnectBetweenStores()`, `isControlAlive()`, `setTraceCallback()`, `lastPhase()`, `mkd()`, `size()`, `list()`, `dele()`, `rmd()`, `rename()`, `store()`, `retrieve()`, `quit()`, `lastError()`, and `lastNsapiError()`, plus the free function `setFtpsClientProgressHook()`. `begin()` initializes the transport layer with the Mbed `NetworkInterface` and must be called once before `connect()`. `lastError()` returns an `FtpsError` enum for programmatic error handling alongside the human-readable `char*` error buffer. `lastNsapiError()` exposes the most recent socket-layer code (for example `-3005` when LWIP socket-pool pressure causes a transient data-channel open failure). `setTraceCallback()` registers an optional callback invoked at each protocol phase for diagnostics or watchdog integration.
+The public functions are `begin()`, `connect()`, `discoverFingerprint()`, `reconnect()`, `setReconnectBetweenStores()`, `isControlAlive()`, `setTraceCallback()`, `lastPhase()`, `mkd()`, `size()`, `list()`, `dele()`, `rmd()`, `rename()`, `store()`, `retrieve()`, `quit()`, `lastError()`, and `lastNsapiError()`, plus the free function `setFtpsClientProgressHook()`. `begin()` initializes the transport layer with the Mbed `NetworkInterface` and must be called once before `connect()`. `lastError()` returns an `FtpsError` enum for programmatic error handling alongside the human-readable `char*` error buffer. `lastNsapiError()` exposes the most recent socket-layer code (for example `-3005` when LWIP socket-pool pressure causes a transient data-channel open failure). `setTraceCallback()` registers an optional callback that is called at each protocol phase, for diagnostics. For a watchdog use the progress hook: see [Hardware Notes](#hardware-notes).
 
 `FtpsErrors.h` also provides two sketch-level classifier helpers used by multi-file retry loops:
 
@@ -170,8 +123,6 @@ Arguments are checked before anything is sent. A path with a line break or anoth
 A `discoverFingerprint()` that is not refused for its arguments ends the session that was open, also when it succeeds.
 
 A failed `retrieve()` or `list()` always reports `bytesRead` as 0. A download that fills the buffer exactly succeeds; one that is larger fails.
-
-The v1 public config intentionally does not expose `securityMode` or `passiveMode` toggles. Until additional modes are implemented, the library surface is fixed to Explicit FTPS plus protected passive transfers so sketches cannot accidentally rely on unsupported options.
 
 ## Hardware Notes
 
@@ -219,16 +170,6 @@ With a 30 s watchdog a server that is off can therefore reset the board, and a n
 
 The trace callback (`setTraceCallback()`) reports each protocol phase and is meant for diagnostics. It is called from the calling thread, so what it does adds to the time of the call.
 
-## Near-Term Integration Requirements
-
-For general Arduino applications that need multi-file backup, restore, manifest, or archive workflows on top of this library, the next items are:
-
-- broader server interoperability testing (FileZilla Server, vsftpd, WD My Cloud PR4100)
-- documentation for buffer-owned transfer semantics, variable-size download guidance, and the provisional one-client-at-a-time assumption
-- streaming transfer APIs only if measured payload sizes exceed safe RAM ceilings for the supported Opta target
-
-These requirements are tracked as integration follow-up work, not as product-specific behavior inside the library.
-
 ## Trust Model
 
 - SHA-256 leaf-certificate fingerprint pinning
@@ -236,29 +177,21 @@ These requirements are tracked as integration follow-up work, not as product-spe
 - Certificate validation required (fail-closed)
 - No silent fallback from FTPS to plaintext FTP
 
-## Current and Planned Examples
+## Examples
 
-The repository currently includes:
+| Example | What it shows |
+|---|---|
+| [BasicUpload](examples/BasicUpload/BasicUpload.ino) | Upload one small file |
+| [BasicDownload](examples/BasicDownload/BasicDownload.ino) | Download one small file |
+| [RetryUpload](examples/RetryUpload/RetryUpload.ino) | Try an upload again only where that can help |
+| [PyftpdlibLiveTest](examples/PyftpdlibLiveTest/PyftpdlibLiveTest.ino) | All core operations against a Python FTPS server. The server (`ftps_server.py`) and a script that makes a certificate (`gen_cert.py`) are in the folder: `pip install pyftpdlib pyOpenSSL` and run them |
+| [FileZillaLiveTest](examples/FileZillaLiveTest/FileZillaLiveTest.ino) | The same against FileZilla Server |
+| [WDMyCloudLiveTest](examples/WDMyCloudLiveTest/WDMyCloudLiveTest.ino) | The same against a WD My Cloud NAS with My Cloud OS 5. Its [guide](examples/WDMyCloudLiveTest/README.md) shows how to switch FTPS on and read the fingerprint |
+| [WebHarnessLiveTest](examples/WebHarnessLiveTest/WebHarnessLiveTest.ino) | A small web page on the Opta to change the settings and run single steps without flashing again. A passcode protects it, and it writes a report to download |
+| [WebFileManagerLiveTest](examples/WebFileManagerLiveTest/WebFileManagerLiveTest.ino) | The same page with a file manager: list, make folders, delete, move, and copy (only files that fit the example's buffer). It does not list the Opta's own files |
+| [FtpsSpikeTest](FtpsSpikeTest/FtpsSpikeTest.ino) | The first experiment, without the library. Kept for reference |
 
-- `examples/BasicUpload/BasicUpload.ino`
-- `examples/BasicDownload/BasicDownload.ino`
-- `examples/RetryUpload/RetryUpload.ino`
-- `examples/FileZillaLiveTest/FileZillaLiveTest.ino`
-- `examples/PyftpdlibLiveTest/PyftpdlibLiveTest.ino`
-- `examples/WDMyCloudLiveTest/WDMyCloudLiveTest.ino`
-- `examples/WebHarnessLiveTest/WebHarnessLiveTest.ino`
-- `examples/WebFileManagerLiveTest/WebFileManagerLiveTest.ino`
-- `FtpsSpikeTest/FtpsSpikeTest.ino`
-
-The upload/download examples and the FileZilla live-test sketch emit structured serial diagnostics so Opta-side runs are easy to inspect in the serial monitor. The **PyftpdlibLiveTest** example bundles a self-contained Python FTPS server (`ftps_server.py`) and certificate generator (`gen_cert.py`) so you can test the library without installing any third-party server software — just `pip install pyftpdlib pyOpenSSL` and run the scripts. The **WDMyCloudLiveTest** example targets WD My Cloud NAS devices running My Cloud OS 5 and includes a [setup guide](examples/WDMyCloudLiveTest/README.md) for enabling FTPS on the NAS and extracting the certificate fingerprint. The web harness sketch hosts a lightweight LAN page for updating FTPS settings and running small connect/upload/download/quit tests without reflashing, uses token-gated actions behind a small passcode unlock step, and supports downloadable plain-text test reports. The web file manager sketch builds on that harness and adds authenticated `/fs` routes for remote list, mkdir, delete, move, and demo copy workflows (copy remains buffer-limited in the example). On `arduino:mbed_opta` 4.5.0, local directory listing is currently disabled in this example build because `<dirent.h>` is not available in the shipped toolchain.
-
-Planned follow-up examples after broader transport/client validation lands:
-
-- Trust-mode-focused fingerprint validation example
-- Trust-mode-focused imported PEM validation example
-- PR4100 reference setup
-- vsftpd reference setup
-- Additional FileZilla Server reference variants
+**Change the passcode** in the source of the two web examples before you use them. Their pages are not encrypted: use them on a network that you trust.
 
 ## Current Status
 
@@ -266,23 +199,16 @@ The library has been validated on real Arduino Opta hardware:
 
 - All core operations pass: connect, mkd, store, size, retrieve, quit
 - SHA-256 fingerprint pinning verified on-device
-- Data connections do not reuse the control connection's TLS session (see
-  Limitations)
 - Socket lifecycle hardened: ordered tear-down (TCP close → TLS delete
   → TCP delete) prevents Mbed OS hard faults and the historical
   `delete tls` hang
-- TLS close timeouts and `SO_LINGER` (where supported) prevent
-  indefinite hangs during shutdown
+- Every wait while closing a connection has a time limit
 - **Multi-file backup verified end-to-end against a pyftpdlib FTPS
   server: 8 uploads, 0 failed in a single session (2026-04-17)**
 - Web file manager live validation passed on real Opta against local
   pyftpdlib FTPS (`2026-04-18`): connect, remote list, upload,
   download, copy, move, delete, auth-gate enforcement, bad-fingerprint
   rejection, bad-password rejection, and reconnect-after-server-restart
-- Trace callback support for diagnostics and watchdog integration,
-  including new `xport:cleanup:*`, `xport:linger-*`, and
-  `xport:open-failed:*` / `xport:connect-failed:*` traces for
-  fine-grained socket-lifecycle observability
 
 That validation was made with the versions before 0.4.0. The changes of 0.4.0
 (every wait has one time limit and a progress pulse, and a failed call leaves
@@ -290,20 +216,16 @@ the session either closed or in step: see [CHANGELOG.md](CHANGELOG.md)) were
 found and tested on a PC, with [extras/pc-tests](extras/pc-tests/README.md).
 They have not yet been confirmed on a board.
 
-Remaining work:
+Still to be done on a board:
 
-1. Broader server interoperability testing (FileZilla Server, vsftpd, WD My Cloud PR4100)
-2. Imported PEM certificate trust validation on hardware
-3. Broader example compile validation across the included sketches
-4. Confirmation of the changes of 0.4.0 on hardware
+1. Confirm the changes of 0.4.0
+2. Try FileZilla Server, vsftpd and a WD My Cloud PR4100
+3. Try trust by an imported certificate
+
+Every sketch in `examples` is compiled on GitHub for each push and pull request.
 
 ## Limitations
 
-- Arduino Opta is the only supported board for v1
-- Explicit FTPS only
-- Passive mode only
-- Buffer-based transfers only (no streaming API yet)
-- Compatibility beyond pyftpdlib is not yet validated on hardware
 - No TLS session reuse on data connections. A server that requires it refuses
   every transfer. vsftpd with `require_ssl_reuse=YES` (its default) answers
   `522`, and FileZilla Server is reported to answer `425 Unable to build data
@@ -320,47 +242,21 @@ Remaining work:
   A folder that is there already counts as success.
 - A whole file is held in RAM for an upload or a download, and a download
   must fit the caller's buffer.
-- DHCP may hang on some Opta/network configurations; static IP is recommended
-- `examples/WebFileManagerLiveTest` uses safer placeholder defaults and
-  requires explicit runtime configuration for host credentials and
-  fingerprint before live FTPS actions
+- DHCP can take a long time on some networks: see [Hardware Notes](#hardware-notes).
 
-### Arduino Opta networking constraints (mbed_opta 4.5.0)
+### Four sockets
 
-The FTPS library itself is platform-neutral, but Arduino Opta integrators
-should be aware of two hard limits in the LWIP build shipped inside the
-precompiled `libmbed.a` archive:
+The network stack inside the Opta core (`libmbed.a`) is precompiled with four TCP sockets for the whole board. `MBED_CONF_LWIP_SOCKET_MAX` in `variants/OPTA/mbed_config.h` shows the number, but changing it there has no effect.
 
-- **Socket pool size is fixed at 4.** `MBED_CONF_LWIP_SOCKET_MAX` and
-  `MBED_CONF_LWIP_TCP_SOCKET_MAX` are baked into the precompiled archive,
-  so editing `variants/OPTA/mbed_config.h` has no effect at link time.
-  An Opta application can have at most ~4 simultaneous TCP PCBs across
-  the entire device.
-- **`SO_LINGER` is not implemented.** `setsockopt(SO_LINGER, {l_onoff=1,
-  l_linger=0})` returns `NSAPI_ERROR_UNSUPPORTED` (`-3002`). Every closed
-  TCP socket therefore sits in `TIME_WAIT` for ~60 s instead of being
-  hard-reset. The transport now traces `xport:linger-unsupported:-3002`
-  so this is visible at runtime.
+- An FTPS session needs one socket for commands and a second one during each transfer.
+- A web server on the same board takes one for listening and one for each open browser connection. With two browser connections open there is no socket left for a transfer. A sketch that serves pages can stop its server during a backup (`server.end()`, then `server.begin()`).
+- When no socket is free, a transfer fails with `DataConnectionFailed`, `lastNsapiError()` is `-3005`, and the trace says `xport:open-failed:-3005`.
+- **A server that is slow to close its side** keeps a socket of the Opta busy for up to 20 seconds after a transfer. Try again after 25 seconds, not after 10.
+- **A connection that both sides have closed** still waits for two minutes (`TIME_WAIT`), but it does not stand in the way: when all four sockets are taken, the stack gives the longest waiting one to the new connection. No pause between two files is needed for that. Earlier versions of this page asked for 60 seconds.
 
-For a single FTPS transfer (control + data) these limits are not visible.
-For multi-file backup workflows on Opta, the practical consequences are:
+`SO_LINGER` is not available in this stack: the attempt answers `-3002`, and the trace shows `xport:linger-unsupported:-3002`.
 
-- An idle `EthernetServer` consumes 1 of the 4 PCB slots for the LISTEN
-  socket. If the application also keeps an accepted browser session
-  active, only 2 slots remain for FTPS — not enough for a control
-  channel plus a fresh PASV data channel while the previous data
-  socket is still in `TIME_WAIT`.
-- Pacing matters. Opening a new PASV data socket within ~60 s of
-  closing the previous one will fail with `NSAPI_ERROR_NO_SOCKET`
-  (`-3005`). The transport surfaces this via
-  `xport:open-failed:-3005` so integrators can distinguish pool
-  exhaustion from network errors.
-
-A recipe for working around both constraints in an application that also
-hosts a web UI is documented in the integrating External App Server
-project (see FTPS repository docs:
-`CODE REVIEW/FTPS_RETRY_PROPOSALS_SUMMARY_04172026.md`
-and `CODE REVIEW/SOCKET_CLOSE_HANG_ANALYSIS_04172026.md`).
+These figures come from the source of Mbed OS 6.17 and from running its network stack with the Opta's settings on a PC, where 30 uploads one right after the other passed against four FTP servers. They have not been measured on a board.
 
 ## Tests
 
@@ -375,16 +271,9 @@ on GitHub for every push and pull request. They do not replace a run on the
 board: the Opta's timing, its network stack and the watchdog are not part of
 them.
 
-## Project Documentation
+## Notes of the Development
 
-- [Implementation note](CODE%20REVIEW/FTPS_IMPLEMENTATION_04132026.md)
-- [Implementation checklist](CODE%20REVIEW/FTPS_IMPLEMENTATION_CHECKLIST_04132026.md)
-- [Application integration requirements](CODE%20REVIEW/APPLICATION_INTEGRATION_REQUIREMENTS_04152026.md)
-- [Hardware and follow-up checklist](CODE%20REVIEW/HARDWARE_AND_FOLLOWUP_CHECKLIST_04152026.md)
-- [Repository creation plan](CODE%20REVIEW/FTPS_REPOSITORY_REVIEW_04132026.md)
-- [Phase 0 spike plan](CODE%20REVIEW/FTPS_SPIKE_PLAN_04142026.md)
-- [Serial monitor output guide](CODE%20REVIEW/SERIAL_MONITOR_OUTPUT_04152026.md)
-- [Web harness API reference](CODE%20REVIEW/WEB_HARNESS_API_REFERENCE_04152026.md)
+The folder [CODE REVIEW](CODE%20REVIEW/) holds plans, reviews and measurements from April 2026. They describe the library of that time, under its first name, ArduinoOPTA-FTPS, and are not kept up to date. The most useful ones today are the [serial monitor output guide](CODE%20REVIEW/SERIAL_MONITOR_OUTPUT_04152026.md) and the [web harness API reference](CODE%20REVIEW/WEB_HARNESS_API_REFERENCE_04152026.md).
 
 ## License
 
