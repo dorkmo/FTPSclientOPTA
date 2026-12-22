@@ -370,6 +370,11 @@ def _discover():
         want = pinned_fingerprint()
         expect(r.step("discover").ok and r.step("discover").extra.get("fp") == want, "wrong fingerprint:\n" + r.out)
         expect(r.end.get("failures") == "0", "a step failed after discovery:\n" + r.out)
+        expect("ctrl SNI='127.0.0.1'" not in f.text(), "an IP address was sent as SNI")
+    with Fake() as f:
+        r = drive(f.port, "begin", "discover", host="localhost", fp="00" * 32)
+        expect(r.step("discover").ok, "%r" % r.step("discover"))
+        expect("ctrl SNI='localhost'" in f.text(), "the host name was not sent as SNI")
     # It ends a session that is open, also when it succeeds (README): the command after it finds
     # none, and a new connect() works.
     with Fake() as f:
@@ -678,6 +683,22 @@ def _f14():
         expect(r.step("mkd", 1).ok, "mkd of a folder that is there: %r" % r.step("mkd", 1))
         expect(r.step("mkd", 2).ok, "mkd of a folder in it: %r" % r.step("mkd", 2))
         expect(r.step("size").ok, "the working directory moved: %r" % r.step("size"))
+
+
+@check("F14b", "mkd() in a folder that is missing fails, also when the server says that it does not exist")
+def _f14b():
+    for text in ("550 The parent directory does not exist.", "550 k1: No such file or directory"):
+        with Fake("mkd-no-parent=" + text.replace(" ", "_")) as f:
+            r = drive(f.port, "begin", "connect", "mkd", "k1/k2", "mkd", "k1", "mkd", "k1/k2", "alive", "quit")
+            s = r.step("mkd", 0)
+            expect(not s.ok and s.err == "DirectoryCreateFailed" and text in s.msg,
+                   "mkd without its parent folder should have failed with the server's text: %r" % s)
+            expect(r.step("mkd", 1).ok and r.step("mkd", 2).ok, "mkd level by level: %r" % r.step("mkd", 2))
+            expect(r.step("alive").ok, "the session was not kept: %r" % r.step("alive"))
+    with Fake("mkd-exists=550_File_exists.") as f:
+        r = drive(f.port, "begin", "connect", "mkd", "k1", "mkd", "k1", "quit")
+        expect(r.step("mkd", 1).ok, "mkd of a folder that is there: %r" % r.step("mkd", 1))
+        expect("CWD" not in f.text(), "a plain 'File exists' needs no second look")
 
 
 @check("F15", "a path that is too long fails the call and keeps the session")

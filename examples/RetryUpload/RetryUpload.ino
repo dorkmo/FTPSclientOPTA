@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - Retry Upload Example
+// FTPSclientOPTA - Retry Upload Example
 // SPDX-License-Identifier: CC0-1.0
 //
 // Demonstrates bounded per-file retries using shared classifier helpers:

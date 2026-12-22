@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - WD My Cloud OS 5 Live Test
+// FTPSclientOPTA - WD My Cloud OS 5 Live Test
 // SPDX-License-Identifier: CC0-1.0
 //
 // Live FTPS integration test for Arduino Opta against a WD My Cloud NAS

@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - Basic Download Example
+// FTPSclientOPTA - Basic Download Example
 // SPDX-License-Identifier: CC0-1.0
 //
 // Download a small file from an FTPS server using Explicit TLS.

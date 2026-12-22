@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+Found by reading the code, and tested on a PC (`extras/pc-tests`):
+- `mkd()` reported success for a folder that was not made, when the server
+  refused it with a text like "550 ... does not exist" (the parent folder is
+  missing): the word "exist" alone was taken for "it is there already". Now
+  only a plain "already exists" or "file exists" counts, and every other `550`
+  is settled by a look at the folder.
+- `discoverFingerprint()` sent an IP address as the TLS server name (SNI),
+  which `connect()` has not done since 0.4.0.
+- The two web examples: an empty password field wiped the stored password at
+  the next action; the page went on showing "connected" after a call that had
+  lost the session, and the next action failed instead of connecting again.
+- `WebFileManagerLiveTest`: the warning that the passcode is still the default
+  compared with another text and never came.
+
+### Changed
+- `README.md` describes version 0.4.0. Among other things it no longer asks
+  for a wait of 60 seconds between two files.
+- The comments of `setReconnectBetweenStores()` (the setting stays over a
+  `connect()`) and `lastNsapiError()`, and the library's name in the first line
+  of its files.
+
 ### Removed
 - A file that a test run had left in `examples/PyftpdlibLiveTest/ftp_root/`.
   Git now ignores what that example's test server receives.

@@ -29,6 +29,7 @@
 #   multiline            multi-line answers to PASS and MKD
 #   size-slow=S          answer SIZE after S seconds
 #   mkd-exists=TEXT      answer MKD of an existing folder with TEXT
+#   mkd-no-parent=TEXT   refuse MKD in a folder that is not there, with TEXT
 #   data-linger=S        after an upload, keep the data connection open S seconds
 #                        (the final reply is sent at once)
 #   data-no-accept-secs=S  with data-no-accept: answer 425 after S seconds (default 40)
@@ -356,6 +357,8 @@ class Session:
                 p = self.norm(arg)
                 if p in dirs:
                     self.send(scn.get("mkd-exists", "550 Create directory operation failed.").replace("_", " "))
+                elif "mkd-no-parent" in scn and (p.rsplit("/", 1)[0] or "/") not in dirs:
+                    self.send(scn["mkd-no-parent"].replace("_", " "))
                 else:
                     dirs.add(p)
                     if "multiline" in scn: self.send("257-\"%s\" created\r\n257 done" % p)

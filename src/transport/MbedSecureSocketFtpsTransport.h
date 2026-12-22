@@ -1,4 +1,4 @@
-// ArduinoOPTA-FTPS - Explicit FTPS client library for Arduino Opta
+// FTPSclientOPTA - Explicit FTPS client library for Arduino Opta
 // SPDX-License-Identifier: CC0-1.0
 //
 // Mbed TLSSocketWrapper-based FTPS transport.
