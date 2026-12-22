@@ -418,6 +418,7 @@ static const char kWebPage[] = R"HTML(
     const s = {
       hydrated: false,
       pending: false,
+      turn: 0,  // how many actions have begun
       authorized: false,
       authToken: '',
       outcomes: 0,
@@ -477,6 +478,16 @@ static const char kWebPage[] = R"HTML(
     function setActionButtonsDisabled(disabled) {
       const block = disabled || !s.authorized;
       s.ids.actionButtons.forEach((btn) => { btn.disabled = block; });
+    }
+
+    // One action at a time. The page does not ask for the status while one runs,
+    // and drops an answer that was asked for before it: that can come late, and
+    // tells of the time before the action.
+    function beginAction() {
+      s.pending = true;
+      ++s.turn;
+      s.requestError = null;
+      setActionButtonsDisabled(true);
     }
 
     function configParams() {
@@ -597,6 +608,7 @@ static const char kWebPage[] = R"HTML(
       }
 
       s.pending = true;
+      ++s.turn;
       s.ids.authBtn.disabled = true;
 
       try {
@@ -653,9 +665,7 @@ static const char kWebPage[] = R"HTML(
         return;
       }
 
-      s.pending = true;
-      s.requestError = null;
-      setActionButtonsDisabled(true);
+      beginAction();
 
       try {
         const setResult = await saveConfig();
@@ -692,9 +702,7 @@ static const char kWebPage[] = R"HTML(
         return;
       }
 
-      s.pending = true;
-      s.requestError = null;
-      setActionButtonsDisabled(true);
+      beginAction();
 
       try {
         const res = await fetch('/report', {
@@ -731,19 +739,21 @@ static const char kWebPage[] = R"HTML(
         return;
       }
 
+      const turn = s.turn;
       try {
         const res = await fetch('/status', {
           cache: 'no-store',
           headers: authHeaders()
         });
+        const data = await res.json();
 
+        if (turn !== s.turn) {
+          return;  // see beginAction()
+        }
         if (res.status === 401) {
-          const authData = await res.json();
-          applyUnauthorized(authData.message || 'Auth required');
+          applyUnauthorized(data.message || 'Auth required');
           return;
         }
-
-        const data = await res.json();
         renderStatus(data);
       } catch (error) {
         console.error(error);
@@ -759,7 +769,7 @@ static const char kWebPage[] = R"HTML(
 
     renderAuthState('Locked');
     setActionButtonsDisabled(false);
-    setInterval(refreshStatus, 1800);
+    setInterval(() => { if (!s.pending) refreshStatus(); }, 1800);
   </script>
 </body>
 </html>
