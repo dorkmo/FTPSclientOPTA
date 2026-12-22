@@ -658,6 +658,11 @@ static const char kWebPage[] = R"HTML(
       try {
         const setResult = await saveConfig();
         renderStatus(setResult);
+        if (!setResult.lastSuccess) {
+          // The settings were refused and the page says why. The action would
+          // run with the ones from before.
+          return;
+        }
 
         const actionRes = await fetch('/action?op=' + encodeURIComponent(op), {
           cache: 'no-store',
@@ -691,6 +696,11 @@ static const char kWebPage[] = R"HTML(
       try {
         const setResult = await saveConfig();
         renderStatus(setResult);
+        if (!setResult.lastSuccess) {
+          // The settings were refused and the page says why. The action would
+          // run with the ones from before.
+          return;
+        }
 
         const p = new URLSearchParams();
         p.set('op', op);
@@ -1112,6 +1122,8 @@ bool parsePort(const char *text, uint16_t &portOut) {
   return true;
 }
 
+// Takes all the settings of a request or none: when one of them is refused, the
+// configuration stays as it was.
 bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) {
   if (!hasValue(query)) {
     copyStringToBuffer("No config parameters supplied.", message, messageSize);
@@ -1124,6 +1136,7 @@ bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) 
     return false;
   }
 
+  HarnessConfig next = gConfig;
   bool changedAny = false;
   char *token = strtok(queryCopy, "&");
   while (token != nullptr) {
@@ -1139,7 +1152,7 @@ bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) 
       }
 
       if (strcmp(key, "host") == 0) {
-        if (!copyStringToBuffer(value, gConfig.host, sizeof(gConfig.host))) {
+        if (!copyStringToBuffer(value, next.host, sizeof(next.host))) {
           copyStringToBuffer("host value is too long.", message, messageSize);
           return false;
         }
@@ -1150,50 +1163,50 @@ bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) 
           copyStringToBuffer("port must be an integer in range 1..65535.", message, messageSize);
           return false;
         }
-        gConfig.port = parsedPort;
+        next.port = parsedPort;
         changedAny = true;
       } else if (strcmp(key, "user") == 0) {
-        if (!copyStringToBuffer(value, gConfig.user, sizeof(gConfig.user))) {
+        if (!copyStringToBuffer(value, next.user, sizeof(next.user))) {
           copyStringToBuffer("user value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "pass") == 0) {
-        if (!copyStringToBuffer(value, gConfig.password, sizeof(gConfig.password))) {
+        if (!copyStringToBuffer(value, next.password, sizeof(next.password))) {
           copyStringToBuffer("pass value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "sni") == 0) {
-        if (!copyStringToBuffer(value, gConfig.tlsServerName, sizeof(gConfig.tlsServerName))) {
+        if (!copyStringToBuffer(value, next.tlsServerName, sizeof(next.tlsServerName))) {
           copyStringToBuffer("sni value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "fp") == 0) {
-        if (!copyStringToBuffer(value, gConfig.fingerprint, sizeof(gConfig.fingerprint))) {
+        if (!copyStringToBuffer(value, next.fingerprint, sizeof(next.fingerprint))) {
           copyStringToBuffer("fp value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "path") == 0) {
-        if (!copyStringToBuffer(value, gConfig.remotePath, sizeof(gConfig.remotePath))) {
+        if (!copyStringToBuffer(value, next.remotePath, sizeof(next.remotePath))) {
           copyStringToBuffer("path value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "payload") == 0) {
-        if (!copyStringToBuffer(value, gConfig.uploadPayload, sizeof(gConfig.uploadPayload))) {
+        if (!copyStringToBuffer(value, next.uploadPayload, sizeof(next.uploadPayload))) {
           copyStringToBuffer("payload value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "trust") == 0) {
         if (strcmp(value, "fingerprint") == 0) {
-          gConfig.trustMode = FtpsTrustMode::Fingerprint;
+          next.trustMode = FtpsTrustMode::Fingerprint;
           changedAny = true;
         } else if (strcmp(value, "imported") == 0) {
-          gConfig.trustMode = FtpsTrustMode::ImportedCert;
+          next.trustMode = FtpsTrustMode::ImportedCert;
           changedAny = true;
         } else {
           copyStringToBuffer("trust must be fingerprint or imported.", message, messageSize);
@@ -1205,16 +1218,24 @@ bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) 
     token = strtok(nullptr, "&");
   }
 
+  gConfig = next;
   copyStringToBuffer(changedAny ? "Configuration updated." : "Configuration unchanged.",
                      message,
                      messageSize);
   return true;
 }
 
+// The value of a key, decoded. False when the key is not there and when its value
+// does not fit or is badly encoded: `isThere`, when given, tells the two apart.
 bool readQueryValue(const char *query,
                     const char *wantedKey,
                     char *valueOut,
-                    size_t valueOutSize) {
+                    size_t valueOutSize,
+                    bool *isThere = nullptr) {
+  if (isThere != nullptr) {
+    *isThere = false;
+  }
+
   if (!hasValue(query) || !hasValue(wantedKey) || valueOut == nullptr || valueOutSize == 0) {
     return false;
   }
@@ -1232,6 +1253,9 @@ bool readQueryValue(const char *query,
 
       char key[kParamKeyLen] = {};
       if (urlDecode(token, key, sizeof(key)) && strcmp(key, wantedKey) == 0) {
+        if (isThere != nullptr) {
+          *isThere = true;
+        }
         return urlDecode(equals + 1, valueOut, valueOutSize);
       }
     }
@@ -1500,6 +1524,10 @@ void jsonPrintEscaped(EthernetClient &client, const char *value) {
         client.print(F("\\r"));
       } else if (ch == '\t') {
         client.print(F("\\t"));
+      } else if (static_cast<unsigned char>(ch) < 0x20U) {
+        char code[8] = {};
+        snprintf(code, sizeof(code), "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(ch)));
+        client.print(code);
       } else {
         client.print(ch);
       }
@@ -1686,6 +1714,12 @@ void sendFsJson(EthernetClient &client,
                 const char *statusCode,
                 bool ok,
                 const char *message) {
+  // The page reads /status right after this answer and shows the outcome that it
+  // finds there. A 500 is a call of the library that failed; a request that was
+  // refused has no error of the library.
+  const bool callFailed = strncmp(statusCode, "500", 3) == 0;
+  setOutcome("files", ok, callFailed ? gFtps.lastError() : FtpsError::None, message, 0, 0);
+
   sendHeader(client, statusCode, "application/json");
   client.print(F("{\"ok\":"));
   client.print(ok ? F("true") : F("false"));
@@ -1713,10 +1747,19 @@ void handleFsRequest(const char *query, EthernetClient &client) {
     return;
   }
 
-  if (!readQueryValue(query, "path", path, sizeof(path))) {
+  bool isThere = false;
+  if (!readQueryValue(query, "path", path, sizeof(path), &isThere)) {
+    if (isThere) {
+      // The configured path in its place would be another file.
+      sendFsJson(client, "400 Bad Request", false, "The path is too long or badly encoded.");
+      return;
+    }
     copyStringToBuffer(gConfig.remotePath, path, sizeof(path));
   }
-  readQueryValue(query, "to", to, sizeof(to));
+  if (!readQueryValue(query, "to", to, sizeof(to), &isThere) && isThere) {
+    sendFsJson(client, "400 Bad Request", false, "The target path is too long or badly encoded.");
+    return;
+  }
 
   if (strcmp(op, "local-list") == 0) {
     if (!buildLocalFsListing(path, gLocalFsPreview, sizeof(gLocalFsPreview))) {
@@ -2022,6 +2065,14 @@ void handleClient(EthernetClient &client) {
     return;
   }
 
+  // readHttpLine() cuts a line that does not fit. What is left of this one could
+  // name another file.
+  if (strlen(requestLine) >= sizeof(requestLine) - 1U) {
+    sendTextResponse(client, "414 URI Too Long", "Request line is too long.");
+    client.stop();
+    return;
+  }
+
   char method[8] = {};
   char target[kRequestLineLen] = {};
   if (sscanf(requestLine, "%7s %767s", method, target) != 2) {
@@ -2155,6 +2206,9 @@ void setup() {
   if (Ethernet.begin(mac) == 0) {
     Serial.println("[WARN] Ethernet.begin(): DHCP failed. Trying static fallback 192.168.7.210");
     pushLog("Ethernet.begin() DHCP failed; trying static fallback 192.168.7.210");
+    // The network stack still waits for a lease and takes no other setting until
+    // it is told to stop.
+    Ethernet.end();
     Ethernet.begin(mac,
                    kStaticFallbackIp,
                    kStaticFallbackDns,

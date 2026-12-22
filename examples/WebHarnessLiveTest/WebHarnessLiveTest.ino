@@ -616,6 +616,11 @@ static const char kWebPage[] = R"HTML(
       try {
         const setResult = await saveConfig();
         renderStatus(setResult);
+        if (!setResult.lastSuccess) {
+          // The settings were refused and the page says why. The action would
+          // run with the ones from before.
+          return;
+        }
 
         const actionRes = await fetch('/action?op=' + encodeURIComponent(op), {
           cache: 'no-store',
@@ -1014,6 +1019,8 @@ bool parsePort(const char *text, uint16_t &portOut) {
   return true;
 }
 
+// Takes all the settings of a request or none: when one of them is refused, the
+// configuration stays as it was.
 bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) {
   if (!hasValue(query)) {
     copyStringToBuffer("No config parameters supplied.", message, messageSize);
@@ -1026,6 +1033,7 @@ bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) 
     return false;
   }
 
+  HarnessConfig next = gConfig;
   bool changedAny = false;
   char *token = strtok(queryCopy, "&");
   while (token != nullptr) {
@@ -1041,7 +1049,7 @@ bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) 
       }
 
       if (strcmp(key, "host") == 0) {
-        if (!copyStringToBuffer(value, gConfig.host, sizeof(gConfig.host))) {
+        if (!copyStringToBuffer(value, next.host, sizeof(next.host))) {
           copyStringToBuffer("host value is too long.", message, messageSize);
           return false;
         }
@@ -1052,50 +1060,50 @@ bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) 
           copyStringToBuffer("port must be an integer in range 1..65535.", message, messageSize);
           return false;
         }
-        gConfig.port = parsedPort;
+        next.port = parsedPort;
         changedAny = true;
       } else if (strcmp(key, "user") == 0) {
-        if (!copyStringToBuffer(value, gConfig.user, sizeof(gConfig.user))) {
+        if (!copyStringToBuffer(value, next.user, sizeof(next.user))) {
           copyStringToBuffer("user value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "pass") == 0) {
-        if (!copyStringToBuffer(value, gConfig.password, sizeof(gConfig.password))) {
+        if (!copyStringToBuffer(value, next.password, sizeof(next.password))) {
           copyStringToBuffer("pass value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "sni") == 0) {
-        if (!copyStringToBuffer(value, gConfig.tlsServerName, sizeof(gConfig.tlsServerName))) {
+        if (!copyStringToBuffer(value, next.tlsServerName, sizeof(next.tlsServerName))) {
           copyStringToBuffer("sni value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "fp") == 0) {
-        if (!copyStringToBuffer(value, gConfig.fingerprint, sizeof(gConfig.fingerprint))) {
+        if (!copyStringToBuffer(value, next.fingerprint, sizeof(next.fingerprint))) {
           copyStringToBuffer("fp value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "path") == 0) {
-        if (!copyStringToBuffer(value, gConfig.remotePath, sizeof(gConfig.remotePath))) {
+        if (!copyStringToBuffer(value, next.remotePath, sizeof(next.remotePath))) {
           copyStringToBuffer("path value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "payload") == 0) {
-        if (!copyStringToBuffer(value, gConfig.uploadPayload, sizeof(gConfig.uploadPayload))) {
+        if (!copyStringToBuffer(value, next.uploadPayload, sizeof(next.uploadPayload))) {
           copyStringToBuffer("payload value is too long.", message, messageSize);
           return false;
         }
         changedAny = true;
       } else if (strcmp(key, "trust") == 0) {
         if (strcmp(value, "fingerprint") == 0) {
-          gConfig.trustMode = FtpsTrustMode::Fingerprint;
+          next.trustMode = FtpsTrustMode::Fingerprint;
           changedAny = true;
         } else if (strcmp(value, "imported") == 0) {
-          gConfig.trustMode = FtpsTrustMode::ImportedCert;
+          next.trustMode = FtpsTrustMode::ImportedCert;
           changedAny = true;
         } else {
           copyStringToBuffer("trust must be fingerprint or imported.", message, messageSize);
@@ -1107,6 +1115,7 @@ bool applyConfigFromQuery(const char *query, char *message, size_t messageSize) 
     token = strtok(nullptr, "&");
   }
 
+  gConfig = next;
   copyStringToBuffer(changedAny ? "Configuration updated." : "Configuration unchanged.",
                      message,
                      messageSize);
@@ -1334,6 +1343,10 @@ void jsonPrintEscaped(EthernetClient &client, const char *value) {
         client.print(F("\\r"));
       } else if (ch == '\t') {
         client.print(F("\\t"));
+      } else if (static_cast<unsigned char>(ch) < 0x20U) {
+        char code[8] = {};
+        snprintf(code, sizeof(code), "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(ch)));
+        client.print(code);
       } else {
         client.print(ch);
       }
@@ -1609,6 +1622,14 @@ void handleSetRequest(const char *query, EthernetClient &client) {
 void handleClient(EthernetClient &client) {
   char requestLine[kRequestLineLen] = {};
   if (!readHttpLine(client, requestLine, sizeof(requestLine))) {
+    client.stop();
+    return;
+  }
+
+  // readHttpLine() cuts a line that does not fit. What is left of this one could
+  // name another file.
+  if (strlen(requestLine) >= sizeof(requestLine) - 1U) {
+    sendTextResponse(client, "414 URI Too Long", "Request line is too long.");
     client.stop();
     return;
   }

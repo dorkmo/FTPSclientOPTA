@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
-Found by reading the code, and tested on a PC (`extras/pc-tests`):
+Found by reading the code, and tested on a PC (the library with
+`extras/pc-tests`, the web examples in a browser, with stand-ins for the network
+and the library):
 - `mkd()` reported success for a folder that was not made, when the server
   refused it with a text like "550 ... does not exist" (the parent folder is
   missing): the word "exist" alone was taken for "it is there already". Now
@@ -16,8 +18,23 @@ Found by reading the code, and tested on a PC (`extras/pc-tests`):
 - The two web examples: an empty password field wiped the stored password at
   the next action; the page went on showing "connected" after a call that had
   lost the session, and the next action failed instead of connecting again.
+- The two web examples: when one of the settings was refused (a port out of
+  range, a text that is too long), those before it were taken all the same, and
+  the action ran with the mixture: it connected to the new host with the old
+  port, or deleted a file on the old server. Now all of them are taken or none,
+  the action does not run, and the reason stays on the page.
+- The two web examples: a control character in the upload text made the status
+  unreadable for the page, which stayed locked until the board was restarted. A
+  request line that is too long is refused instead of cut.
+- `WebFileManagerLiveTest`: a path that was too long was replaced by the "Remote
+  Path" of the form, so that a delete removed that file. It is refused now.
+- `WebFileManagerLiveTest`: the page showed "Configuration updated." after every
+  file action, whatever had come of it. And the fixed address for a network
+  without DHCP was not taken, as the network stack was still waiting for a lease
+  (read in its source; not tried on a board).
 - `WebFileManagerLiveTest`: the warning that the passcode is still the default
   compared with another text and never came.
+- `FtpsSpikeTest` said that all steps had passed also when the upload had failed.
 
 ### Changed
 - `README.md` describes version 0.4.0. Among other things it no longer asks
